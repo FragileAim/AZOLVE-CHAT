@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useApp, navigate } from '../App.jsx';
 import { API, uploadFile } from '../lib/api.js';
 import { getSocket } from '../lib/socket.js';
@@ -405,23 +405,75 @@ function ChatView({ id }) {
 
   const me = user;
 
+  /* ---------------------------------------------------------------------------
+     Opening at the bottom
+     ---------------------------------------------------------------------------
+     "Whenever we click on a chat, it opens from the beginning instead of
+     displaying the latest messages."
+
+     The old code scrolled inside a requestAnimationFrame scheduled *before*
+     setLoading(false), so it measured the skeleton — three 40px blocks — and
+     scrolled to the top of a container that had no messages in it yet. By the
+     time the real messages painted, nothing moved them.
+
+     A single scroll after render is still not enough: images and voice notes
+     load later and grow the list, which pushes the newest message off screen
+     again. So the list is *pinned*: it scrolls to the bottom whenever content
+     grows, until the reader deliberately scrolls up. That is the behaviour
+     every chat app has and the reason this kept coming back.
+  ------------------------------------------------------------------------- */
+  const pinnedRef = useRef(true);
   const scrollBottom = (smooth = false) => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  };
+
+  /* Stay pinned while the content changes size (images decoding, fonts
+     swapping, the keyboard opening). Released as soon as the reader scrolls
+     away from the bottom, so reading history is never yanked back. */
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const inner = el.firstElementChild || el;
+    const ro = new ResizeObserver(() => {
+      if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [loading]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
   };
 
   const load = useCallback(async () => {
     setLoading(true);
+    pinnedRef.current = true;
     try {
       const [c, m] = await Promise.all([API.conversation(id), API.messages(id)]);
       setConv(c.conversation);
       setMessages(m.messages);
       setHasMore(m.hasMore);
-      requestAnimationFrame(() => scrollBottom());
       API.markRead(id).catch(() => {});
     } catch (e) { notify(e.message, 'err'); }
     finally { setLoading(false); }
   }, [id]);
+
+  /* The first paint after loading ends is the one that matters. Run it in a
+     layout effect (before the browser paints) and again on the next frame, so
+     the newest message is on screen with no visible jump. */
+  useLayoutEffect(() => {
+    if (loading) return undefined;
+    const el = scrollRef.current;
+    if (!el) return undefined;
+    el.scrollTop = el.scrollHeight;
+    const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+    const t = setTimeout(() => { if (pinnedRef.current) el.scrollTop = el.scrollHeight; }, 160);
+    return () => { cancelAnimationFrame(raf); clearTimeout(t); };
+  }, [loading, id]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -439,7 +491,9 @@ function ChatView({ id }) {
         }];
       });
       if (m.senderId !== me.id) { API.markRead(id).catch(() => {}); s.emit('read', { conversationId: id }); }
-      requestAnimationFrame(() => scrollBottom(true));
+      /* A new message only pulls the view down if the reader is already at the
+         bottom. Scrolling up to read history must not be interrupted. */
+      if (pinnedRef.current || m.senderId === me.id) requestAnimationFrame(() => scrollBottom(true));
     };
     const onUpd = ({ message, conversationId }) => {
       if (conversationId !== id) return;
@@ -487,6 +541,7 @@ function ChatView({ id }) {
     };
     setMessages(prev => [...prev, optimistic]);
     setText(''); setReplyTo(null); setEmojiOpen(false);
+    pinnedRef.current = true;
     requestAnimationFrame(() => scrollBottom(true));
     try {
       const d = await API.send(id, { ...payload, body, clientId, replyTo: replyTo?.id });
@@ -562,10 +617,20 @@ function ChatView({ id }) {
 
   const loadOlder = async () => {
     if (!messages.length) return;
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight || 0;
+    const prevTop = el?.scrollTop || 0;
     try {
       const d = await API.messages(id, messages[0].createdAt);
       setMessages(prev => [...d.messages, ...prev]);
       setHasMore(d.hasMore);
+      /* Prepending messages must not throw the reader to a different place in
+         the history: hold the same content under the same pixel. */
+      pinnedRef.current = false;
+      requestAnimationFrame(() => {
+        if (!el) return;
+        el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+      });
     } catch (e) { notify(e.message, 'err'); }
   };
 
@@ -612,7 +677,7 @@ function ChatView({ id }) {
         <button className="ux-round" title="Voice call" onClick={() => callPeer('audio')}><Icon name="phone" size={14} /></button>
       </header>
 
-      <div className="ux-msgs" ref={scrollRef}>
+      <div className="ux-msgs" ref={scrollRef} onScroll={onScroll}>
         {loading ? <div className="chat-loading"><Skeleton h={40} w="60%" /><Skeleton h={40} w="45%" style={{ marginLeft: 'auto' }} /><Skeleton h={40} w="55%" /></div> : (
           <>
             {hasMore && <button className="btn ghost sm load-older" onClick={loadOlder}>Load earlier messages</button>}

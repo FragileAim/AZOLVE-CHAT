@@ -242,3 +242,37 @@
 - [x] Verified the fix functionally: with the callee **online**, a call now logs `[push] call call_zaXwExKwejlC -> user u_YLqgqwJldQfy: 0 device(s)` — the push path runs even when the socket ring succeeded, which was impossible before.
 - [x] Re-ran the two-user Playwright accept test for both types: video → `In call · 0:07` with remote audio+video; voice → `In call · 0:08` with remote audio. No regression to the online path.
 - [x] Bump 1.1.19 / versionCode 29, rebuild web + APK + iOS zip.
+
+## v1.1.20 — five reported issues (chat scroll, remote video, background audio, live translation, account UI)
+
+### 1. Chat opened at the top instead of the latest message
+- [x] Root cause: `Chats.jsx` called `requestAnimationFrame(scrollBottom)` *before* `finally { setLoading(false) }`, so it measured the 3×40px skeleton and scrolled an empty container. Nothing re-scrolled once the real messages mounted.
+- [x] Fix: `useLayoutEffect` keyed on `[loading, id]` (runs after the message DOM exists), a `ResizeObserver` that keeps the view pinned while images/captions grow, and `pinnedRef` released only when the reader scrolls up (`scrollHeight - scrollTop - clientHeight < 90`). `loadOlder()` preserves the reading position.
+- [x] Verified: `scripts/test-chat-scroll.py` — 60-message DM opens with `gap: 0` and stays `gap: 0` after 2.5 s.
+
+### 2. Remote video not visible on a video call
+- [x] Root cause A: `pc.ontrack` fires while the stage is still on the ringing screen; the remote `<video>` only mounts at `connecting`/`active`, so `remoteRef.current` was null and the stream attached to nothing. Audio worked because the `<audio>` sink is always mounted.
+- [x] Root cause B (introduced and caught this session): the `remoteHasVideo` state + its re-attach effect sat *below* the `phase === 'ended'` / `'incoming'` early returns. Accepting a call changed the hook count → React #310 → the callee's screen went blank on accept.
+- [x] Fix: both hooks moved above the early returns; re-attach effect keyed on `showRemoteVideo`; `ontrack` sets `remoteHasVideo` with an `ended` listener; "· their camera is off" hint when the peer sends no video.
+- [x] Verified: `scripts/test-call-remote-video.py` — full-screen remote `<video>` has a live `srcObject` with real intrinsic size on **both** peers (480×270 / 320×180); callee reaches `In call · 0:05` instead of blanking.
+
+### 3. Audio stops reaching the other side when the app window is closed
+- [x] Root cause: `MainActivity.onPause()` unconditionally called `web.onPause()` + `pauseTimers()`, freezing the WebView mid-call (socket heartbeat, caption loop and the mic stream the `RTCPeerConnection` reads all suspended).
+- [x] Fix: new `CallForegroundService` (`foregroundServiceType="microphone|camera"`, ongoing "Call with X" notification) + `MainActivity.inCall` flag so `onPause()` skips the freeze while a call is live. JS calls `AzolvePush.setInCall(true,{video,peer})` on connect and `false` on cleanup.
+- [x] Manifest: `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_CAMERA`, service declared `exported=false`, `foregroundServiceType=0xc0`.
+- [x] APK verified: service in dex, both permissions, `0xc0` type. **Device-only confirmation outstanding** — needs a physical phone: start a call, background the app, confirm the peer still hears audio and the ongoing notification is present.
+
+### 4. Live translation not working during video calls
+- [x] Root cause A (real, internal): `peerLinesRef` was used twice in the echo guard in `CallStage.jsx` but **never declared**, so every caption attempt threw `peerLinesRef is not defined`, the engine reported itself unavailable, and the badge read "Live unavailable". Fixed by declaring `const peerLinesRef = useRef(new Map())`. Badge now reads `Live · EN → EN`.
+- [x] Root cause B (external): the `GEMINI_API_KEY` is free tier and rate-limited. Direct call to `gemini-3.5-transcribe` returns **HTTP 429 RESOURCE_EXHAUSTED**, `limit: 3` requests/minute. No `OPENAI_API_KEY` configured.
+- [x] Fix: `livecaption.js` now tries the on-device engine first everywhere, with exponential backoff (4 s → 60 s) and fallback to the device engine on server error, so it degrades honestly instead of silently failing.
+- [ ] **BLOCKED ON USER**: raise the Gemini quota/billing, supply a fresh `GEMINI_API_KEY`, or add an `OPENAI_API_KEY` (Whisper) for server transcription.
+
+### 5. Account page UI
+- [x] Redesigned `Profile.jsx` + `styles-ux.css`: cover scrim, 88px avatar with a camera badge for self, country tag, tappable stat buttons (Posts/Followers/Following), a new "Your account" card (Settings, Notifications, Language & translation, Appearance, Data & account, red Log out) with "Joined March 2024" style dates, labelled segmented tabs with `role=tablist`, highlights header + scroller, and a proper empty state with a "Create a post" CTA.
+- [x] Verified visually: `scripts/shot-account.py` screenshots at 390×844, light + dark, top + scrolled.
+
+### Build
+- [x] Bump 1.1.20 / versionCode 30 (Android), CURRENT_PROJECT_VERSION 30 / MARKETING_VERSION 1.1.20 (iOS), UA string.
+- [x] Rebuilt **live** APK (`APP_URL=https://azolve-chat.onrender.com`, no demo data) + iOS zip.
+- [x] Verified: `versionCode 30` / `1.1.20`, live URL in dex, no "Demo data" string, `CallForegroundService` present.

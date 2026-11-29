@@ -160,8 +160,15 @@ function EditProfile({ user, onClose, onSaved }) {
   );
 }
 
-function ReportModal({ user, onClose }) {
-  const { notify } = useApp();
+/* "Joined March 2024" reads better on an account page than a relative
+   timestamp that says "now" for every new account. */
+function joinedLabel(value) {
+  const d = value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return 'recently';
+  return d.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+}
+
+function ReportModal({ user, onClose }) {  const { notify } = useApp();
   const [reason, setReason] = useState('spam');
   const [details, setDetails] = useState('');
   const [busy, setBusy] = useState(false);
@@ -273,11 +280,12 @@ export default function Profile() {
 
   return (
     <div className="ux-screen pf">
-      <div className="ux-scroll">
+      <div className="ux-scroll ux-pf-scroll">
         <div className="ux-pf-cover">
           {user.cover
             ? <img src={user.cover} alt="" />
             : <div className="ux-pf-cover-fallback" />}
+          <div className="ux-pf-scrim" aria-hidden="true" />
           <div className="ux-pf-coverbar">
             <button
               className="ux-glass-btn"
@@ -299,7 +307,17 @@ export default function Profile() {
 
         <div className="ux-pf-body">
           <div className="ux-pf-avatar">
-            <Avatar user={user} size={84} />
+            <Avatar user={user} size={88} />
+            {isMe && (
+              <button
+                type="button"
+                className="ux-pf-avcam"
+                onClick={() => setEditing(true)}
+                aria-label="Change profile photo"
+              >
+                <Icon name="camera" size={13} />
+              </button>
+            )}
           </div>
 
           <h1 className="ux-pf-name">
@@ -323,12 +341,24 @@ export default function Profile() {
               <Icon name={user.private ? 'lock' : 'globe'} size={12} />
               {user.private ? 'Private' : 'Public'}
             </span>
+            {user.country && (
+              <span className="ux-tag plain">
+                <Icon name="map" size={12} />
+                {user.country}
+              </span>
+            )}
           </div>
 
           <div className="ux-pf-stats">
-            <div><b>{counts.posts}</b><span>Posts</span></div>
-            <div className="mid"><b>{counts.followers}</b><span>Followers</span></div>
-            <div><b>{counts.following}</b><span>Following</span></div>
+            <button type="button" onClick={() => setTab('posts')}>
+              <b>{counts.posts}</b><span>Posts</span>
+            </button>
+            <button type="button" className="mid" onClick={() => navigate('people')}>
+              <b>{counts.followers}</b><span>Followers</span>
+            </button>
+            <button type="button" onClick={() => navigate('people')}>
+              <b>{counts.following}</b><span>Following</span>
+            </button>
           </div>
 
           <div className="ux-pf-actions">
@@ -370,9 +400,49 @@ export default function Profile() {
           </div>
           {relation === 'pending_out' && <p className="ux-pf-note">Waiting for {user.displayName.split(' ')[0]} to accept.</p>}
           {relation === 'pending_in' && <p className="ux-pf-note">{user.displayName.split(' ')[0]} wants to connect with you.</p>}
+
+          {isMe && (
+            <div className="ux-pf-account">
+              <div className="ux-pf-account-head">
+                <span>Your account</span>
+                <small>Joined {joinedLabel(user.createdAt)}</small>
+              </div>
+              {[
+                { icon: 'settings', tone: 'blue', title: 'Settings', sub: 'Profile, privacy and security', to: 'settings' },
+                { icon: 'bell', tone: 'green', title: 'Notifications', sub: 'Messages, calls and activity', to: 'notifications' },
+                { icon: 'translate', tone: 'amber', title: 'Language & translation', sub: 'What gets translated for you', to: 'language' },
+                { icon: 'moon', tone: 'blue', title: 'Appearance', sub: 'Light, dark or follow system', to: 'appearance' },
+                { icon: 'download', tone: 'red', title: 'Data & account', sub: 'Export or delete your data', to: 'data' },
+              ].map(row => (
+                <button
+                  key={row.to}
+                  type="button"
+                  className="ux-pf-account-row"
+                  onClick={() => navigate('settings', row.to)}
+                >
+                  <span className={`ux-pf-account-ic ${row.tone}`}><Icon name={row.icon} size={17} /></span>
+                  <span className="ux-pf-account-main"><b>{row.title}</b><small>{row.sub}</small></span>
+                  <Icon name="chevron" size={16} className="ux-pf-account-chev" />
+                </button>
+              ))}
+              <button type="button" className="ux-pf-account-row danger" onClick={doLogout}>
+                <span className="ux-pf-account-ic red"><Icon name="logout" size={17} /></span>
+                <span className="ux-pf-account-main"><b>Log out</b><small>Sign out of this device</small></span>
+                <Icon name="chevron" size={16} className="ux-pf-account-chev" />
+              </button>
+            </div>
+          )}
         </div>
 
+        {(moments || []).length > 0 && (
         <div className="ux-pf-highlights">
+          <div className="ux-pf-hl-head">
+            <span>Highlights</span>
+            {(moments || []).length > 0 && (
+              <button type="button" onClick={() => navigate('moments')}>See all</button>
+            )}
+          </div>
+          <div className="ux-pf-hl-row">
           {(moments || []).slice(0, 8).map(m => (
             <button key={m.id} className="ux-pf-hl" onClick={() => navigate('moments')}>
               <span className="ux-pf-hl-circle">
@@ -387,12 +457,20 @@ export default function Profile() {
               <small>New</small>
             </button>
           )}
+          </div>
         </div>
+        )}
 
-        <div className="ux-pf-tabs">
-          <button className={tab === 'posts' ? 'on' : ''} onClick={() => setTab('posts')} aria-label="Posts"><Icon name="grid" size={20} /></button>
-          <button className={tab === 'moments' ? 'on' : ''} onClick={() => setTab('moments')} aria-label="Moments"><Icon name="play" size={20} /></button>
-          <button className={tab === 'about' ? 'on' : ''} onClick={() => setTab('about')} aria-label="About"><Icon name="info" size={20} /></button>
+        <div className="ux-pf-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'posts'} className={tab === 'posts' ? 'on' : ''} onClick={() => setTab('posts')}>
+            <Icon name="grid" size={16} /> Posts
+          </button>
+          <button role="tab" aria-selected={tab === 'moments'} className={tab === 'moments' ? 'on' : ''} onClick={() => setTab('moments')}>
+            <Icon name="play" size={16} /> Moments
+          </button>
+          <button role="tab" aria-selected={tab === 'about'} className={tab === 'about' ? 'on' : ''} onClick={() => setTab('about')}>
+            <Icon name="info" size={16} /> About
+          </button>
         </div>
 
         {!canView ? (
@@ -404,8 +482,14 @@ export default function Profile() {
         ) : tab === 'posts' ? (
           posts.length === 0 ? (
             <div className="ux-pf-empty">
+              <span className="ux-pf-empty-ic"><Icon name="image" size={24} /></span>
               <b>No posts yet</b>
               {isMe ? 'Share your first post on Updates.' : 'Nothing here yet.'}
+              {isMe && (
+                <button type="button" className="ux-pf-empty-cta" onClick={() => navigate('home')}>
+                  <Icon name="plus" size={15} /> Create a post
+                </button>
+              )}
             </div>
           ) : (
             <div className="ux-pf-grid">

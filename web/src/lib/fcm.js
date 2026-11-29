@@ -204,3 +204,35 @@ export async function pushStatus() {
     return { configured: false, devices: 0, projectId: null, reason: lastReason };
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Keeping a call alive off-screen
+   ---------------------------------------------------------------------------
+   Android freezes a backgrounded WebView: timers stop, the socket stops
+   heart-beating, and the microphone stream the peer connection reads from is
+   suspended. The call still *looks* connected to the other person, who then
+   hears silence. The shell can prevent that, but only if it is told a call is
+   running — hence these two calls.
+
+   On the web there is nothing to do: a hidden tab keeps WebRTC capture alive,
+   so this is a no-op there and never throws.
+--------------------------------------------------------------------------- */
+export function setNativeInCall(active, { video = false, peer = '' } = {}) {
+  try {
+    const b = androidBridge();
+    if (!b?.setInCall) return false;
+    b.setInCall(!!active, !!video, String(peer || ''));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function nativeInCall() {
+  try {
+    const b = androidBridge();
+    return b?.inCall ? !!b.inCall() : false;
+  } catch {
+    return false;
+  }
+}

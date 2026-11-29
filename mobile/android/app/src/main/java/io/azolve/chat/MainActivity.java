@@ -86,6 +86,8 @@ public class MainActivity extends Activity {
      * on top of the live call stage.
      */
     public static volatile boolean isForeground;
+    /** True between the page telling us a call started and it ending. */
+    public static volatile boolean inCall;
 
     private WebView web;
     private TtsBridge tts;
@@ -167,7 +169,7 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.19");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.20");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -729,6 +731,16 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         isForeground = false;
+        /* A call must survive being backgrounded. web.onPause() and
+           pauseTimers() freeze the page: the socket stops heart-beating, the
+           caption loop stops, and the microphone stream the peer connection is
+           reading is suspended — which is why the other person went silent the
+           moment the app was closed. While a call is running the page keeps
+           executing and CallForegroundService keeps the process alive. */
+        if (CallForegroundService.running || inCall) {
+            android.util.Log.i("AzolveCall", "onPause during a call: keeping the WebView alive");
+            return;
+        }
         web.onPause();
         web.pauseTimers();
     }
@@ -745,11 +757,29 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         if (current == this) current = null;
         if (tts != null) { tts.shutdown(); tts = null; }
+        if (CallForegroundService.running) CallForegroundService.stop(this);
+        inCall = false;
         if (web != null) {
             web.loadUrl("about:blank");
             web.destroy();
         }
         super.onDestroy();
+    }
+
+    /**
+     * Called from the page when a call starts and ends.
+     *
+     * <p>Two things have to happen together: a foreground service so Android
+     * does not freeze or reclaim the process, and a flag so onPause() knows not
+     * to pause the WebView. Either one alone leaves the microphone dead.
+     */
+    public void setInCall(boolean active, boolean video, String peer) {
+        inCall = active;
+        if (active) {
+            CallForegroundService.start(this, video, peer);
+        } else {
+            CallForegroundService.stop(this);
+        }
     }
 
     /** Run a snippet in the page. Used by the native bridges to report back. */

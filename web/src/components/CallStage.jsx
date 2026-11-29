@@ -10,6 +10,7 @@ import { useSpeech, speak } from '../lib/speech.js';
 import { startLiveCaption } from '../lib/livecaption.js';
 import { SpeakingBars } from './Hear.jsx';
 import { getIceConfig, toRtcConfig, readQuality } from '../lib/rtc.js';
+import { setNativeInCall } from '../lib/fcm.js';
 
 /* Fallback only — the authoritative list comes from /api/rtc/config so TURN
    credentials can be rotated server-side without a rebuild. */
@@ -118,8 +119,40 @@ function CallStageInner({ call, onClose, onRedial }) {
   const liveRef = useRef(null);
   const autoSpeakRef = useRef(true);
   const speakingRef = useRef(false);
+  /* Lines the peer has just said, normalised, with the time we heard them.
+     Used to drop our own microphone picking up their speaker. It was
+     referenced in two places but never declared, so every caption attempt
+     threw "peerLinesRef is not defined" and the engine reported itself
+     unavailable \u2014 which is exactly what "live translation is not working"
+     looked like from the outside. */
+  const peerLinesRef = useRef(new Map());
   const callId = call.callId;
   const peerId = call.peer?.id;
+
+  /* Whether the other side is actually sending a video track. Declared here,
+     with the other hooks, and NOT further down the file: this component
+     returns early for the `ended` and `incoming` screens, so a hook placed
+     after those returns is skipped on the ringing render and then appears on
+     the active render. React counts hooks by position, so accepting a call
+     changed the count and threw "Rendered more hooks than during the previous
+     render" (#310) \u2014 which blanked the callee's screen the moment they
+     picked up. */
+  const [remoteHasVideo, setRemoteHasVideo] = useState(false);
+  const showRemoteVideo = video && remoteHasVideo && (phase === 'active' || phase === 'connecting');
+
+  /* Attach the inbound stream to the full-screen <video> as soon as that
+     element exists. `ontrack` usually fires while the stage is still ringing,
+     when the <video> is not mounted yet, so the sink it wrote to was null.
+     Keyed on showRemoteVideo so it runs exactly when the element appears. */
+  useEffect(() => {
+    if (!showRemoteVideo) return;
+    const el = remoteRef.current;
+    const stream = remoteStreamRef.current;
+    if (!el || !stream) return;
+    if (el.srcObject !== stream) el.srcObject = stream;
+    const p = el.play?.();
+    if (p && p.catch) p.catch(() => { /* retried on the next pointerdown */ });
+  }, [showRemoteVideo, phase]);
 
   const peerLang = useMemo(() => langOf(call.peer?.language || 'en'), [call.peer?.language]);
 
@@ -214,8 +247,17 @@ function CallStageInner({ call, onClose, onRedial }) {
     pc.ontrack = (e) => {
       const stream = e.streams[0] || new MediaStream([e.track]);
       remoteStreamRef.current = stream;
+      /* Remember whether the peer is actually sending video. Without this the
+         stage drew a black <video> whenever the other side had the camera off,
+         which looks identical to a broken call. */
+      const hasVideo = stream.getVideoTracks().length > 0 || e.track?.kind === 'video';
+      if (hasVideo) setRemoteHasVideo(true);
+      e.track?.addEventListener?.('ended', () => {
+        if (!stream.getVideoTracks().some(t => t.readyState === 'live')) setRemoteHasVideo(false);
+      });
       /* Play into whichever sinks exist. The audio element is always present;
-         the video element only exists on a video call. */
+         the video element only exists on a video call, and may not have
+         mounted yet — the effect above re-attaches it when it does. */
       const sinks = [remoteAudioRef.current, remoteRef.current].filter(Boolean);
       sinks.forEach((el) => {
         if (el.srcObject !== stream) el.srcObject = stream;
@@ -491,6 +533,24 @@ function CallStageInner({ call, onClose, onRedial }) {
   }, [phase, liveOn, muted, peerId, callId, user.language, call.peer?.language, addCaption]);
 
   /* ------------------------------- ringing ------------------------------- */
+  /* ---------------------------------------------------------------------------
+     Keep the call alive off-screen
+     ---------------------------------------------------------------------------
+     "During a live call, if we close the app window, our audio is no longer
+     transmitted to the other person."
+
+     A backgrounded Android WebView is frozen by the OS: timers stop and the
+     microphone stream is suspended, so the call stays connected but goes
+     silent. The shell can prevent that only if it knows a call is running, so
+     it is told here — from the moment media is actually flowing until the call
+     ends or the stage unmounts. On the web this is a no-op.
+  ------------------------------------------------------------------------- */
+  useEffect(() => {
+    if (phase !== 'active' && phase !== 'connecting') return undefined;
+    setNativeInCall(true, { video, peer: call.peer?.displayName || '' });
+    return () => setNativeInCall(false);
+  }, [phase, video, call.peer?.displayName]);
+
   /* Mobile browsers can refuse the first programmatic play(). A tap anywhere
      on the call screen retries it, so the audio never stays stuck silent. */
   useEffect(() => {
@@ -802,7 +862,23 @@ function CallStageInner({ call, onClose, onRedial }) {
   }
 
   /* --------------------------- ringing / active -------------------------- */
-  const showRemoteVideo = video && (phase === 'active' || phase === 'connecting');
+  /* ---------------------------------------------------------------------------
+     The other person's video
+     ---------------------------------------------------------------------------
+     "During a video call, the video is turned on, but the other person's video
+     is not visible."
+
+     ontrack fires the instant the peer connection negotiates — often while the
+     stage is still on the ringing screen. The remote <video> is only mounted
+     once the call is connecting/active, so at that moment remoteRef.current is
+     null and the stream is attached to nothing. Audio kept working because the
+     <audio> sink is always mounted; video stayed black forever.
+
+     Two fixes: track whether an inbound video track actually exists, and
+     re-attach the stream whenever the element mounts or the track appears.
+     Both the state and the effect live at the top of the component with the
+     other hooks \u2014 see the note there.
+  ------------------------------------------------------------------------- */
   const peerAvatar = call.peer?.avatar;
   const lastCap = captions[captions.length - 1];
   const capLine = liveLine || (showCaptions ? lastCap : null);
@@ -817,7 +893,16 @@ function CallStageInner({ call, onClose, onRedial }) {
 
       <div className="ux-call-media">
         {showRemoteVideo ? (
-          <video ref={remoteRef} autoPlay playsInline />
+          /* muted on purpose: remoteAudioRef already plays this stream. An
+             unmuted <video> on the same stream plays the voice twice, which
+             sounds like an echo and is loud enough to trigger feedback. */
+          <video
+            ref={remoteRef}
+            autoPlay
+            playsInline
+            muted
+            onLoadedMetadata={(e) => { const p = e.currentTarget.play?.(); if (p?.catch) p.catch(() => {}); }}
+          />
         ) : (
           <div className="ux-call-audio">
             <div className="orb" aria-hidden />
@@ -827,6 +912,11 @@ function CallStageInner({ call, onClose, onRedial }) {
               <small>
                 {statusText}
                 {phase === 'ringing' && <span className="cv-dots" style={{ marginLeft: 6 }}><i /><i /><i /></span>}
+                {/* A video call with no inbound video yet used to look like a
+                    dead call. Say what is actually happening instead. */}
+                {video && phase === 'active' && !remoteHasVideo && (
+                  <span className="cv-wait-video"> · their camera is off</span>
+                )}
               </small>
               {phase === 'active' && !video && <Waveform level={level} bars={30} active={!muted} />}
             </div>

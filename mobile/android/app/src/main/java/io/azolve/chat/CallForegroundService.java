@@ -1,0 +1,154 @@
+package io.azolve.chat;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+
+/**
+ * Keeps the process alive for the whole of a call.
+ *
+ * <p>Without this, the moment the app is backgrounded Android treats it as an
+ * ordinary cached process: the WebView is frozen, timers stop, and the
+ * microphone stream the peer connection is reading from is suspended. The
+ * symptom is exactly the report — "during a live call, if we close the app
+ * window, our audio is no longer transmitted to the other person". The call
+ * stayed connected, so the other side saw a live call with a silent partner.
+ *
+ * <p>A foreground service with the microphone (and camera, for video) type is
+ * the only supported way to keep capture running off-screen. It is started
+ * when a call connects and stopped when it ends, so there is no permanent
+ * notification and no battery cost when the app is idle.
+ */
+public class CallForegroundService extends Service {
+
+    public static final String ACTION_START = "io.azolve.chat.CALL_START";
+    public static final String ACTION_STOP = "io.azolve.chat.CALL_STOP";
+    public static final String EXTRA_VIDEO = "video";
+    public static final String EXTRA_PEER = "peer";
+
+    private static final String CHANNEL = "azolve_call_ongoing";
+    private static final int NOTIFICATION_ID = 0x0C411;
+
+    /** True while a call is being kept alive. Read by MainActivity.onPause. */
+    public static volatile boolean running;
+
+    public static void start(Context ctx, boolean video, String peer) {
+        try {
+            Intent i = new Intent(ctx, CallForegroundService.class);
+            i.setAction(ACTION_START);
+            i.putExtra(EXTRA_VIDEO, video);
+            i.putExtra(EXTRA_PEER, peer == null ? "" : peer);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveCall", "could not start call service: " + t.getMessage());
+        }
+    }
+
+    public static void stop(Context ctx) {
+        try {
+            Intent i = new Intent(ctx, CallForegroundService.class);
+            i.setAction(ACTION_STOP);
+            ctx.startService(i);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveCall", "could not stop call service: " + t.getMessage());
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_STOP.equals(action)) {
+            running = false;
+            stopForegroundCompat();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        boolean video = intent != null && intent.getBooleanExtra(EXTRA_VIDEO, false);
+        String peer = intent == null ? "" : intent.getStringExtra(EXTRA_PEER);
+        running = true;
+
+        ensureChannel();
+        Notification n = build(peer, video);
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                if (video) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                startForeground(NOTIFICATION_ID, n, types);
+            } else {
+                startForeground(NOTIFICATION_ID, n);
+            }
+        } catch (Throwable t) {
+            /* Android 14 throws if the type was not declared or the app was not
+               visible when it started. Losing the service is bad but must never
+               take the call down with it. */
+            android.util.Log.w("AzolveCall", "startForeground failed: " + t.getMessage());
+            try { startForeground(NOTIFICATION_ID, n); } catch (Throwable ignored) { }
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void stopForegroundCompat() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
+            else stopForeground(true);
+        } catch (Throwable ignored) { }
+    }
+
+    private void ensureChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(
+                CHANNEL, "Ongoing call", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("Shown while a call is in progress so audio keeps working");
+        ch.setShowBadge(false);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    private Notification build(String peer, boolean video) {
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open, flags);
+
+        String title = peer == null || peer.isEmpty()
+                ? (video ? "Video call in progress" : "Call in progress")
+                : (video ? "Video call with " + peer : "Call with " + peer);
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL)
+                : new Notification.Builder(this);
+        b.setContentTitle(title)
+                .setContentText("Tap to return to the call")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(pi)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_CALL);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) b.setVisibility(Notification.VISIBILITY_PUBLIC);
+        return b.build();
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+}

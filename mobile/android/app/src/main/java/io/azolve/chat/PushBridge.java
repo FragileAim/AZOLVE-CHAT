@@ -273,4 +273,37 @@ public class PushBridge {
             return "error:" + e.getMessage();
         }
     }
+
+    /**
+     * Tell the shell that a call is running, or that it has ended.
+     *
+     * <p>This is what keeps audio flowing when the app is backgrounded. The page
+     * calls it the moment a call connects and again when it ends; MainActivity
+     * then stops pausing the WebView and raises a foreground service so Android
+     * does not freeze the microphone. Without it, closing the app window left
+     * the other person hearing silence on a call that still looked connected.
+     */
+    @JavascriptInterface
+    public String setInCall(boolean active, boolean video, String peer) {
+        try {
+            if (activity instanceof MainActivity) {
+                MainActivity main = (MainActivity) activity;
+                activity.runOnUiThread(() -> main.setInCall(active, video, peer));
+            }
+            return "ok";
+        } catch (Throwable e) {
+            Log.w(TAG, "setInCall failed: " + e.getMessage());
+            return "error:" + e.getMessage();
+        }
+    }
+
+    /** Whether the call service is currently holding the process alive. */
+    @JavascriptInterface
+    public boolean inCall() {
+        try {
+            return CallForegroundService.running;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
 }

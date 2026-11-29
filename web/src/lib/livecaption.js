@@ -26,7 +26,6 @@
    `unsupported`, and the caption bar stays empty.
    ========================================================================== */
 import { api } from './api.js';
-import { isNativeShell } from './shell.js';
 
 const LANG_TAG = {
   en: 'en-US', hi: 'hi-IN', ar: 'ar-SA', gu: 'gu-IN', es: 'es-ES', fr: 'fr-FR',
@@ -339,13 +338,21 @@ export function startLiveCaption({
   stream, lang = 'en', targetLang = 'en', onSegment, onStatus, preferServer = false, silenceMs = 4000,
 }) {
   const canServer = !!stream && recorderSupported();
-  const canDevice = deviceRecognitionSupported() && !preferServer && !isNativeShell();
+  /* The on-device engine is tried first everywhere, including inside the
+     Android shell. It costs nothing and needs no server, and the server path
+     depends on a paid speech provider whose quota can run out — which is
+     exactly what happened. If the device engine cannot run (a WebView with no
+     speech service reports 'not-allowed' or 'network'), the watchdog below
+     switches to the server. */
+  const canDevice = deviceRecognitionSupported() && !preferServer;
 
   let current = null;
   let stopped = false;
   let paused = false;
   let heard = false;          // did the on-device engine ever produce a word?
   let watchdog = null;
+  let serverFailures = 0;
+  let backoffUntil = 0;
 
   const clearWatchdog = () => { clearTimeout(watchdog); watchdog = null; };
 
@@ -361,13 +368,34 @@ export function startLiveCaption({
 
   function startServer(reason) {
     if (stopped || !canServer || current?.kind === 'server') return;
+    /* After repeated provider failures, stop hammering it every four seconds.
+       A quota error is not going to clear because we asked again; backing off
+       keeps the call usable and the battery intact. */
+    if (Date.now() < backoffUntil) return;
     clearWatchdog();
     try { current?.stop?.(); } catch { /* already gone */ }
     log('server transcription engine starting:', reason);
     current = serverEngine({
       stream, lang, targetLang,
-      onSegment: seg => { heard = true; onSegment?.(seg); },
-      onStatus: st => onStatus?.({ ...st, reason }),
+      onSegment: seg => { heard = true; serverFailures = 0; onSegment?.(seg); },
+      onStatus: st => {
+        onStatus?.({ ...st, reason });
+        if (st.state !== 'error') return;
+        serverFailures += 1;
+        backoffUntil = Date.now() + Math.min(60000, 4000 * 2 ** Math.min(serverFailures, 4));
+        /* The server cannot transcribe right now. If this device can, go back
+           to it rather than leaving the user with a dead feature. */
+        if (canDevice) {
+          log('server transcription failed, falling back to the device engine:', st.error);
+          try { current?.stop?.(); } catch { /* noop */ }
+          current = deviceEngine({
+            lang,
+            onSegment: seg => { heard = true; onSegment?.(seg); },
+            onStatus: s2 => onStatus?.({ ...s2, fallback: true }),
+          });
+          armWatchdog();
+        }
+      },
     });
   }
 
