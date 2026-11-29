@@ -28,7 +28,7 @@ export function integrationStatus() {
     ['GEMINI_API_KEY', 'GEMINI_MODEL']));
   rows.push(row('groq', 'Groq', 'ai', has('GROQ_API_KEY'),
     has('GROQ_API_KEY')
-      ? `chat ${process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'} · speech ${process.env.GROQ_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'}`
+      ? `chat ${process.env.GROQ_MODEL || 'openai/gpt-oss-120b'} · speech ${process.env.GROQ_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'}`
       : 'add GROQ_API_KEY (chat + live captions)',
     ['GROQ_API_KEY', 'GROQ_MODEL', 'GROQ_TRANSCRIBE_MODEL']));
   rows.push(row('ollama', 'Ollama (self-hosted)', 'ai', has('OLLAMA_URL'),

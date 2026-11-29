@@ -28,7 +28,7 @@ export const engineName = () =>
   process.env.OPENAI_API_KEY ? `openai:${process.env.OPENAI_MODEL || 'gpt-4o-mini'}`
   : process.env.ANTHROPIC_API_KEY ? `anthropic:${process.env.ANTHROPIC_MODEL || 'claude-3-5-sonnet-latest'}`
   : process.env.GEMINI_API_KEY ? `gemini:${process.env.GEMINI_MODEL || GEMINI_MODELS[0]}`
-  : process.env.GROQ_API_KEY ? `groq:${process.env.GROQ_MODEL || 'llama-3.1-70b-versatile'}`
+  : process.env.GROQ_API_KEY ? `groq:${process.env.GROQ_MODEL || 'openai/gpt-oss-120b'}`
   : process.env.OLLAMA_URL ? 'ollama'
   : 'local-heuristic';
 
@@ -88,7 +88,7 @@ async function llm(messages, { maxTokens = 900, temperature = 0.6 } = {}) {
   if (process.env.GROQ_API_KEY) {
     const r = await jfetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST', headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: process.env.GROQ_MODEL || 'llama-3.1-70b-versatile', messages, max_tokens: maxTokens, temperature }),
+      body: JSON.stringify({ model: process.env.GROQ_MODEL || 'openai/gpt-oss-120b', messages, max_tokens: maxTokens, temperature }),
     });
     return r.choices?.[0]?.message?.content?.trim();
   }
