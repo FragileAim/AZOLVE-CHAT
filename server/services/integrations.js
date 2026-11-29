@@ -27,8 +27,10 @@ export function integrationStatus() {
     has('GEMINI_API_KEY') ? `model ${process.env.GEMINI_MODEL || 'gemini-3.6-flash'} (auto-fallback)` : 'add GEMINI_API_KEY',
     ['GEMINI_API_KEY', 'GEMINI_MODEL']));
   rows.push(row('groq', 'Groq', 'ai', has('GROQ_API_KEY'),
-    has('GROQ_API_KEY') ? `model ${process.env.GROQ_MODEL || 'llama-3.1-70b-versatile'}` : 'add GROQ_API_KEY',
-    ['GROQ_API_KEY', 'GROQ_MODEL']));
+    has('GROQ_API_KEY')
+      ? `chat ${process.env.GROQ_MODEL || 'llama-3.3-70b-versatile'} · speech ${process.env.GROQ_TRANSCRIBE_MODEL || 'whisper-large-v3-turbo'}`
+      : 'add GROQ_API_KEY (chat + live captions)',
+    ['GROQ_API_KEY', 'GROQ_MODEL', 'GROQ_TRANSCRIBE_MODEL']));
   rows.push(row('ollama', 'Ollama (self-hosted)', 'ai', has('OLLAMA_URL'),
     has('OLLAMA_URL') ? process.env.OLLAMA_URL : 'add OLLAMA_URL',
     ['OLLAMA_URL', 'OLLAMA_MODEL']));
@@ -118,7 +120,7 @@ export function integrationStatus() {
       || (process.env.GROQ_API_KEY && 'groq')
       || (process.env.OLLAMA_URL && 'ollama')
       || 'offline',
-    activeTranslation: (process.env.TRANSLATION_PROVIDER || 'deepl,google,libre,openai,mymemory,offline')
+    activeTranslation: (process.env.TRANSLATION_PROVIDER || 'deepl,google,libre,groq,openai,mymemory,offline')
       .split(',').map(s => s.trim()).filter(Boolean),
     smsProvider,
     emailProvider,

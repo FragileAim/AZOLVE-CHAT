@@ -322,3 +322,30 @@
 - [x] Bump 1.1.22 / versionCode 32 (Android), CURRENT_PROJECT_VERSION 32 / MARKETING_VERSION 1.1.22 (iOS), UA string.
 - [x] Rebuilt live APK with `APP_URL=https://azolve-chat.onrender.com` (never omit — the script defaults to offline demo mode). Verified `versionCode 32` / `1.1.22`, `demo:0`, `APP_URL` in BuildConfig, and the new `ux-pf-nudge` / `nav-scrim` / `ux-ac-hero` / `screen crashed` markers present in the bundle.
 - [x] iOS zip rebuilt (`outputs/AZOLVE-CHAT-iOS-1.1.22.zip`).
+
+## v1.1.23 — Live translation moved off Gemini onto Groq
+
+### Why
+- Gemini's free tier allows **3 requests/minute** and returned `HTTP 429 RESOURCE_EXHAUSTED` part-way through a call, so captions died after a sentence or two. The user could not get billing enabled on that key.
+- Groq Whisper free tier: **20 requests/min, 7,200 audio-seconds/hour, 28,800/day** (~8 hours of audio). Paid rate is **$0.04/hour** for `whisper-large-v3-turbo` (verified on Groq's own docs), vs Gemini's per-token audio billing.
+
+### Server
+- [x] `server/services/speech.js`: refactored the Whisper call into one OpenAI-compatible helper (`whisperListen`) now shared by Groq and OpenAI; added `groqListen` with `whisper-large-v3-turbo` → `whisper-large-v3` fallback that does **not** retry on 401/403/429 (a second model id fails identically).
+- [x] Provider order is now **Groq → OpenAI → Gemini**. Gemini is demoted to last resort and documented as such.
+- [x] Added `hasSpeechProvider()` so `/api/calls/live/status` reports `canTranscribe` from one source of truth instead of an inline env check.
+- [x] A 429 now returns `reason: 'quota'` with a plain-English detail instead of a generic `provider-failed`.
+- [x] `server/services/translate.js`: added a `groq` translation provider (Llama, JSON mode) and inserted it into the default chain **before** the keyless MyMemory fallback, so real captions are never served by a public demo API.
+- [x] `server/services/integrations.js`: Groq row now names both the chat model and the speech model; translation chain updated.
+- [x] `.env.example`: documented `GROQ_MODEL`, `GROQ_TRANSCRIBE_MODEL`, `GROQ_TRANSLATE_MODEL`, `GROQ_BASE_URL`.
+
+### Client
+- [x] `CallStage.jsx`: a failed caption attempt was silent apart from the badge going grey. Added `LIVE_REASON` mapping (`quota`, `no-speech-provider`, `provider-failed`, `unsupported`, `no-mic`, `empty-audio`) to real sentences, a `Live busy · retrying` badge state, and a `.ux-call-live-note` line under the badge that says what actually went wrong.
+
+### Verification
+- [x] `scripts/test-groq-speech.mjs` — mock Groq server speaking the real wire protocol, real WAV through the pipeline: **15/15 checks pass** (bearer auth, multipart, model id, language hint, RIFF bytes present, transcript parsed, translation via Groq JSON mode, `engine` names `groq:whisper-large-v3-turbo`).
+- [x] 429 path returns `{ok:false, reason:'quota'}`; no-key path returns `{ok:false, reason:'no-speech-provider'}`.
+- [x] Re-ran `scripts/test-settings-fix.py`: `notifications_ok=True privacy_ok=True pill_click=True` — no regression.
+- [x] APK `versionCode 33` / `1.1.23`, `demo:0`, `APP_URL` = live URL, new caption text present in the bundle.
+
+### Action required from the user
+- Add `GROQ_API_KEY` in Render → Environment (free at console.groq.com). Nothing else needs to change; the app picks it up on the next boot and `/api/calls/live/status` flips `canTranscribe` to true.

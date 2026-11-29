@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../auth.js';
 import { err } from '../util.js';
-import { listenAndTranslate, translateTranscript, speechEngine } from '../services/speech.js';
+import { listenAndTranslate, translateTranscript, speechEngine, hasSpeechProvider } from '../services/speech.js';
 import { providerStatus } from '../services/translate.js';
 
 const r = Router();
@@ -14,7 +14,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 *
 r.get('/live/status', requireAuth, (req, res) => {
   res.json({
     speechEngine: speechEngine(),
-    canTranscribe: !!process.env.GEMINI_API_KEY || !!process.env.OPENAI_API_KEY,
+    canTranscribe: hasSpeechProvider(),
     translationProviders: providerStatus(),
   });
 });

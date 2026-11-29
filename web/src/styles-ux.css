@@ -2954,3 +2954,27 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
 .ux-pf-nudge-txt b { font-size: 13.5px; font-weight: 650; }
 .ux-pf-nudge-txt small { font-size: 12px; line-height: 1.4; color: var(--text-2); }
 .ux-pf-nudge > svg { flex: none; color: var(--text-2); }
+
+/* Plain-language explanation under the live badge when a caption attempt
+   fails. Sits just below the badge, never covers the call controls. */
+.ux-call-live-note {
+  position: absolute;
+  top: calc(152px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  max-width: min(320px, calc(100vw - 40px));
+  padding: 8px 13px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: center;
+  backdrop-filter: blur(12px);
+  animation: ux-note-in .22s ease-out;
+}
+@keyframes ux-note-in {
+  from { opacity: 0; transform: translate(-50%, -4px); }
+  to   { opacity: 1; transform: translate(-50%, 0); }
+}

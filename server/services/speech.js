@@ -6,10 +6,15 @@
  * other person sees (and can hear) the sentence a beat after it is spoken.
  *
  * Providers, in order:
- *   1. Gemini  — native audio input, transcription + translation in one request.
- *   2. OpenAI  — Whisper transcription, then the normal translate chain.
- * If neither key is configured we say so plainly instead of inventing a
- * transcript. `engine` in the response always names what actually ran.
+ *   1. Groq    — Whisper large-v3-turbo. Cheapest ($0.04/hr) and by far the
+ *                largest free quota (20 req/min, 7,200 audio-sec/hr), so it is
+ *                the default for live calls.
+ *   2. OpenAI  — Whisper, same protocol as Groq.
+ *   3. Gemini  — native audio input, transcription + translation in one hop.
+ *                Last resort: its free tier allows only 3 requests/minute and
+ *                returns 429 part-way through a call.
+ * If no key is configured we say so plainly instead of inventing a transcript.
+ * `engine` in the response always names what actually ran.
  */
 import { translateText, detectLanguage } from './translate.js';
 
@@ -44,10 +49,26 @@ async function timedFetch(url, opts = {}) {
   }
 }
 
+/* Whisper on Groq is the default speech provider. It is OpenAI-compatible,
+   multilingual, and its free tier allows 20 requests/min and 7,200 audio
+   seconds/hour — roughly 8 hours of audio a day — where the Gemini free tier
+   only allows 3 requests/min and returned 429 on the second sentence of a
+   call. At $0.04/hour it is also the cheapest option by a wide margin. */
+const GROQ_BASE = () => (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+const GROQ_MODELS = ['whisper-large-v3-turbo', 'whisper-large-v3'];
+const groqModel = () => process.env.GROQ_TRANSCRIBE_MODEL || GROQ_MODELS[0];
+
 export const speechEngine = () =>
-  process.env.GEMINI_API_KEY ? `gemini:${transcribeModel || TRANSCRIBE_MODELS[0]}`
+  process.env.GROQ_API_KEY ? `groq:${groqModel()}`
   : process.env.OPENAI_API_KEY ? `openai:${process.env.OPENAI_TRANSCRIBE_MODEL || 'whisper-1'}`
+  : process.env.GEMINI_API_KEY ? `gemini:${transcribeModel || TRANSCRIBE_MODELS[0]}`
   : 'none';
+
+/* Every provider that can turn audio into words, in preference order. Used by
+   the health/capability endpoints so the UI never offers a caption button that
+   cannot work. */
+export const hasSpeechProvider = () =>
+  !!(process.env.GROQ_API_KEY || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY);
 
 /* ------------------------------- Gemini ---------------------------------- */
 /* Ask a model for a plain transcript. Used with the dedicated transcription
@@ -138,31 +159,69 @@ async function geminiListen(wavBuffer, mime, targetLang, sourceHint) {
   throw lastErr || new Error('gemini failed');
 }
 
-/* ------------------------------- OpenAI ---------------------------------- */
-async function whisperListen(wavBuffer, mime, targetLang, sourceHint) {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) throw new Error('no openai key');
+/* ------------------- OpenAI-compatible Whisper (Groq/OpenAI) -------------- */
+/* Both providers speak the same multipart protocol, so one implementation
+   serves both and a new OpenAI-compatible host only needs a base URL. */
+async function whisperListen(wavBuffer, mime, targetLang, sourceHint, opts = {}) {
+  const {
+    baseUrl = 'https://api.openai.com/v1',
+    key = process.env.OPENAI_API_KEY,
+    model = process.env.OPENAI_TRANSCRIBE_MODEL || 'whisper-1',
+    label = 'openai',
+  } = opts;
+  if (!key) throw new Error(`no ${label} key`);
+
   const form = new FormData();
-  const model = process.env.OPENAI_TRANSCRIBE_MODEL || 'whisper-1';
   form.append('file', new Blob([wavBuffer], { type: mime || 'audio/wav' }), 'clip.wav');
   form.append('model', model);
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  /* Whisper auto-detects, but a hint sharply improves short clips, which is
+     all a live call ever sends us. Only pass it when we actually know it. */
   if (sourceHint) form.append('language', sourceHint);
 
-  const r = await timedFetch('https://api.openai.com/v1/audio/transcriptions', {
+  const r = await timedFetch(`${baseUrl.replace(/\/+$/, '')}/audio/transcriptions`, {
     method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form,
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data?.error?.message || `whisper HTTP ${r.status}`);
+  if (!r.ok) {
+    const msg = data?.error?.message || `whisper HTTP ${r.status}`;
+    const err = new Error(msg);
+    err.status = r.status;
+    throw err;
+  }
   const source = String(data.text || '').trim();
-  if (!source) return { source: '', srcLang: sourceHint || 'en', translated: '', engine: `openai:${model}` };
+  if (!source) return { source: '', srcLang: sourceHint || 'en', translated: '', engine: `${label}:${model}` };
 
   const srcLang = detectLanguage(source);
   const resolved = srcLang === 'und' ? (sourceHint || 'en') : srcLang;
   const tr = await translateText(source, srcLang, targetLang);
   return {
     source, srcLang: resolved, translated: tr.text || source,
-    translatedByProvider: !!tr.translated, engine: `openai:${model}`,
+    translatedByProvider: !!tr.translated, engine: `${label}:${model}`,
   };
+}
+
+/* Groq, with its two Whisper sizes. `turbo` is the cheap default; `large-v3`
+   is the accuracy fallback when turbo returns nothing usable. */
+async function groqListen(wavBuffer, mime, targetLang, sourceHint) {
+  const key = process.env.GROQ_API_KEY;
+  if (!key) throw new Error('no groq key');
+  const chain = [...new Set([groqModel(), ...GROQ_MODELS])];
+  let lastErr = null;
+  for (const model of chain) {
+    try {
+      return await whisperListen(wavBuffer, mime, targetLang, sourceHint, {
+        baseUrl: GROQ_BASE(), key, model, label: 'groq',
+      });
+    } catch (e) {
+      lastErr = e;
+      /* A 401/403/429 will fail identically for the next model id, so do not
+         burn a second request on it. */
+      if (e.status === 401 || e.status === 403 || e.status === 429) throw e;
+    }
+  }
+  throw lastErr || new Error('groq failed');
 }
 
 /**
@@ -175,7 +234,34 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
   const errors = [];
   const key = process.env.GEMINI_API_KEY;
 
-  /* 1. dedicated transcription model, then the normal translation chain */
+  /* 1. Groq Whisper — first choice: highest free quota, lowest cost, and it
+        does not need the translate hop to be a separate provider. */
+  if (process.env.GROQ_API_KEY) {
+    try {
+      const out = await groqListen(buffer, mime, targetLang, sourceHint);
+      return { ok: true, ...out, targetLang };
+    } catch (e) {
+      errors.push(`groq: ${e.message}`);
+      if (e.status === 429) {
+        return {
+          ok: false, reason: 'quota',
+          detail: 'Groq rate limit reached. Wait a moment, or raise the limit in the Groq console.',
+          engine: speechEngine(),
+        };
+      }
+    }
+  }
+
+  /* 2. OpenAI Whisper. */
+  if (process.env.OPENAI_API_KEY) {
+    try {
+      const out = await whisperListen(buffer, mime, targetLang, sourceHint);
+      return { ok: true, ...out, targetLang };
+    } catch (e) { errors.push(`openai: ${e.message}`); }
+  }
+
+  /* 3. Gemini — kept as a last resort. Its free tier allows only 3 requests
+        per minute, which is why it kept returning 429 mid-call. */
   if (key) {
     const chain = [transcribeModel, ...TRANSCRIBE_MODELS].filter(Boolean);
     for (const model of [...new Set(chain)]) {
@@ -191,20 +277,14 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
         };
       } catch (e) { errors.push(`${model}: ${e.message}`); }
     }
-    /* 2. flash model that does both in one hop */
+    /* flash model that does both in one hop */
     try {
       const out = await geminiListen(buffer, mime, targetLang, sourceHint);
       return { ok: true, ...out, targetLang };
     } catch (e) { errors.push(`flash: ${e.message}`); }
   }
 
-  if (process.env.OPENAI_API_KEY) {
-    try {
-      const out = await whisperListen(buffer, mime, targetLang, sourceHint);
-      return { ok: true, ...out, targetLang };
-    } catch (e) { errors.push(`openai: ${e.message}`); }
-  }
-  if (!key && !process.env.OPENAI_API_KEY) {
+  if (!hasSpeechProvider()) {
     return { ok: false, reason: 'no-speech-provider', engine: 'none' };
   }
   return { ok: false, reason: 'provider-failed', detail: errors.join(' | ').slice(0, 300), engine: speechEngine() };

@@ -10,6 +10,22 @@ import { useSpeech, speak } from '../lib/speech.js';
 import { startLiveCaption } from '../lib/livecaption.js';
 import { SpeakingBars } from './Hear.jsx';
 import { getIceConfig, toRtcConfig, readQuality } from '../lib/rtc.js';
+
+/* Turn a machine reason from the speech service into something a person can
+   act on. The service reports codes (`quota`, `no-speech-provider`, ...) so
+   the UI never has to guess, but a code is not a sentence. */
+const LIVE_REASON = {
+  quota: 'The translation service is busy right now. It will pick up again in a moment.',
+  'no-speech-provider': 'Live translation is not switched on for this server yet.',
+  'provider-failed': 'The translation service could not hear that. Check the microphone and try again.',
+  unsupported: 'This browser has no speech engine. Use the AZOLVE app or Chrome.',
+  'no-mic': 'Microphone access is needed for live translation.',
+  'empty-audio': 'Nothing was picked up from the microphone.',
+};
+const liveReasonText = (code, detail) =>
+  LIVE_REASON[code] || detail || code || 'unknown error';
+
+
 import { setNativeInCall } from '../lib/fcm.js';
 
 /* Fallback only — the authoritative list comes from /api/rtc/config so TURN
@@ -960,15 +976,26 @@ function CallStageInner({ call, onClose, onRedial }) {
         type="button"
         className={`ux-call-live ${liveOn && liveStatus.state === 'listening' ? '' : 'off'}`}
         onClick={() => setLiveOn(v => !v)}
-        title={liveStatus.state === 'error' ? `Live captions could not start: ${liveStatus.error || 'unknown error'}` : 'Toggle live translation'}
+        title={liveStatus.state === 'error'
+          ? `Live captions could not start: ${liveReasonText(liveStatus.error, liveStatus.detail)}`
+          : 'Toggle live translation'}
       >
         <Icon name="translate" size={14} />
         {liveStatus.state === 'listening'
           ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}`
-          : liveStatus.state === 'error' ? 'Live unavailable'
+          : liveStatus.state === 'error'
+            ? (liveStatus.error === 'quota' ? 'Live busy · retrying' : 'Live unavailable')
             : liveStatus.state === 'unsupported' ? 'Live unsupported'
               : liveOn ? 'Live starting…' : 'Live translation off'}
       </button>
+
+      {/* A failed caption attempt used to be silent apart from the badge
+          turning grey. Say what actually went wrong, once, in plain words. */}
+      {liveStatus.state === 'error' && liveOn && (
+        <div className="ux-call-live-note" role="status">
+          {liveReasonText(liveStatus.error, liveStatus.detail)}
+        </div>
+      )}
 
       {/* self view */}
       {(video || phase === 'ringing') && (

@@ -244,6 +244,42 @@ const providers = {
       }
     },
   },
+  /* Groq runs Llama at very high speed, which matters here: a caption that
+     arrives after the sentence has ended is useless. Sits before the keyless
+     MyMemory fallback so real captions are never served by a public demo API. */
+  groq: {
+    name: 'groq',
+    available: () => !!process.env.GROQ_API_KEY,
+    async translate(text, from, to) {
+      const base = (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, '');
+      const r = await jfetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: process.env.GROQ_TRANSLATE_MODEL || process.env.GROQ_MODEL || 'llama-3.3-70b-versatile',
+          temperature: 0,
+          messages: [
+            {
+              role: 'system',
+              content: 'You are a translation engine. Detect the source language yourself, including romanised Indic languages such as Hinglish. Reply with the translation only, preserving tone, emoji and formatting. No commentary.',
+            },
+            {
+              role: 'user',
+              content: `Translate the following ${isKnown(from) ? `from ${from} ` : ''}into ${to}. Reply with JSON only: {"detected":"<iso code>","text":"<translation>"}\n\n${text}`,
+            },
+          ],
+          response_format: { type: 'json_object' },
+        }),
+      });
+      const raw = r.choices?.[0]?.message?.content?.trim() || '';
+      try {
+        const p = JSON.parse(raw);
+        return { text: p.text, detected: p.detected ? String(p.detected).slice(0, 8) : null };
+      } catch {
+        return { text: raw, detected: null };
+      }
+    },
+  },
   mymemory: {
     name: 'mymemory',
     available: () => process.env.TRANSLATION_PROVIDER !== 'offline',
@@ -292,7 +328,7 @@ export async function translateText(text, from, to) {
     return { text: body, provider: 'none', translated: false, detectedLang: from, reason: 'same-language' };
   }
 
-  const chain = (process.env.TRANSLATION_PROVIDER || 'deepl,google,libre,openai,mymemory')
+  const chain = (process.env.TRANSLATION_PROVIDER || 'deepl,google,libre,groq,openai,mymemory')
     .split(',').map(s => s.trim()).filter(Boolean);
 
   /* Our own detector is better than the provider's guess on Romanised Indic
