@@ -349,3 +349,13 @@
 
 ### Action required from the user
 - Add `GROQ_API_KEY` in Render → Environment (free at console.groq.com). Nothing else needs to change; the app picks it up on the next boot and `/api/calls/live/status` flips `canTranscribe` to true.
+
+### v1.1.23 follow-up — real Groq key wired and verified
+- [x] Added `GROQ_API_KEY` to the Render service (`srv-dc06qdcs728c73ckquh0`) via the Render API.
+- [x] **Found and fixed a real blocker:** `llama-3.3-70b-versatile` returns *"does not exist or you do not have access"* on this account. Available chat models are `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.x-27b`, `allam-2-7b`. Defaults changed to `openai/gpt-oss-120b` (assistant) and `openai/gpt-oss-20b` (translation, faster).
+- [x] Verified against the **real** Groq API with **real audio** (6s espeak clip): `whisper-large-v3-turbo` transcribed it and translated to **hi / gu / ar** in **579–735 ms** each, all `ok:true`.
+- [x] Verified the assistant path: `groq:openai/gpt-oss-120b`, 348 ms, correct Gujarati output.
+- [x] Verified provider precedence with **both** keys set (as on Render): engine resolves to `groq:whisper-large-v3-turbo` and Gemini's invalid key is never called.
+- [x] Confirmed `GROQ_API_KEY` present on Render and commit `2be2e97` deployed live.
+- [x] `web/dist-demo` untracked + gitignored (it is a build artifact `build-android.sh` regenerates); verified a clean build still succeeds.
+- [ ] Known limitation: Whisper's Hindi/Gujarati accuracy is weaker than English on synthetic audio. Re-test with real human speech; if Indic accuracy is still poor, Sarvam AI is the targeted alternative.
