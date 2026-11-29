@@ -276,3 +276,23 @@
 - [x] Bump 1.1.20 / versionCode 30 (Android), CURRENT_PROJECT_VERSION 30 / MARKETING_VERSION 1.1.20 (iOS), UA string.
 - [x] Rebuilt **live** APK (`APP_URL=https://azolve-chat.onrender.com`, no demo data) + iOS zip.
 - [x] Verified: `versionCode 30` / `1.1.20`, live URL in dex, no "Demo data" string, `CallForegroundService` present.
+
+## v1.1.21 — Privacy UI + blank Notifications screen
+
+### 6. Settings → Notifications went blank
+- [x] Root cause: `NativePushPanel` called six functions that were **never written and never imported** — `isNativeShell`, `nativeStatus`, `fcmStatus`, `testLocalNotification`, `openNotificationSettings`, `openFullScreenSettings`, `requestBatteryExemption`. `isNativeShell()` threw a `ReferenceError` on the first render inside the Android shell, React unmounted the tree, and the user saw a white screen. A desktop browser never hit it because `isNativeShell()` is false there and the other panel renders — which is why it looked like an APK-only bug.
+- [x] Implemented all of them in `lib/fcm.js` against the real `AzolvePush` bridge (`status()`, `testNotification()`, `openNotificationSettings()`, `openFullScreenSettings()`, `requestBatteryExemption()`), parsing the Java JSON and never throwing: a missing bridge or malformed JSON degrades to "unavailable" instead of crashing.
+- [x] Imported `isNativeShell` from `lib/shell.js` and the new helpers into `Settings.jsx`.
+- [x] Added `components/ErrorBoundary.jsx` and wrapped the settings body (keyed on the section) so no single panel can ever blank the app again — it shows the failing screen, the reason, "Try again" and "Go back".
+- [x] Verified: `scripts/test-settings-fix.py` injects a fake `window.AzolvePush` (exactly what the shell does) before load, opens Notifications and asserts real rows render (`blank=False crashed=False has_rows=True`).
+
+### 5. Privacy UI
+- [x] Replaced one card of raw `<select>` dropdowns with an at-a-glance summary ("Your profile is visible to everyone · Last seen is shared with your contacts") and three grouped cards: Who can see you, Activity, Account protection.
+- [x] Each setting is now a `PrivacyChoice` row: title, a plain-English consequence, and the options as tappable pills (`role=radiogroup`/`radio`, `aria-checked`) — no hidden alternatives.
+- [x] Fixed `Switch` itself: it rendered **only** the toggle and put the label in `aria-label`, so every labelled toggle in Settings and Onboarding appeared with no text. It now renders a labelled row with an optional `hint`, and stays a bare toggle when no label is passed (chat settings rows).
+- [x] Verified: 3 choice rows, 9 pills, clicking "Only me" sticks (`pill_click=True`); screenshots light mode at 390×844.
+- [x] Bottom padding added to `.ux-set-pad` so the last card is never trapped behind the fixed nav.
+
+### Build
+- [x] Bump 1.1.21 / versionCode 31 (Android), CURRENT_PROJECT_VERSION 31 / MARKETING_VERSION 1.1.21 (iOS), UA string.
+- [x] Rebuilt live APK (no demo data) + iOS zip; verified `versionCode 31` / `1.1.21`, `demo:0`, privacy + boundary code present in the bundle.

@@ -6,7 +6,13 @@ import { LANGS, langOf } from '../lib/i18n.js';
 import { timeAgo } from '../lib/utils.js';
 import { resolveVoice, whenVoicesReady, speak, stopSpeech, speechSupported } from '../lib/speech.js';
 import { SpeakingBars } from '../components/Hear.jsx';
+import ErrorBoundary from '../components/ErrorBoundary.jsx';
 import * as Push from '../lib/push.js';
+import { isNativeShell } from '../lib/shell.js';
+import {
+  nativeStatus, fcmStatus, testLocalNotification,
+  openNotificationSettings, openFullScreenSettings, requestBatteryExemption,
+} from '../lib/fcm.js';
 
 const SECTIONS = [
   { id: 'account', label: 'Account', icon: 'user' },
@@ -460,6 +466,36 @@ const Chev = () => (
   <Icon name="back" size={16} className="ux-set-chev" style={{ transform: 'rotate(180deg)' }} />
 );
 
+/* A choice row: title, one line of plain-English consequence, then the
+   options as tappable pills. A dropdown hides the alternatives and the
+   consequence behind a tap; this shows what each setting actually means
+   before the user changes it. Defined at module scope so it keeps its
+   identity between renders instead of remounting on every keystroke. */
+function PrivacyChoice({ title, sub, value, options, onPick }) {  return (
+  <div className="ux-pv-row">
+    <div className="ux-pv-row-head">
+      <b>{title}</b>
+      {sub && <small>{sub}</small>}
+    </div>
+    <div className="ux-pv-opts" role="radiogroup" aria-label={title}>
+      {options.map(o => (
+        <button
+          key={o.v}
+          type="button"
+          role="radio"
+          aria-checked={value === o.v}
+          className={`ux-pv-opt ${value === o.v ? 'on' : ''}`}
+          onClick={() => value !== o.v && onPick(o.v)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+}
+
+
 export default function Settings() {
   const { user, route, navigate, theme, themePref, setTheme, notify, refreshMe, logout, device, setDevice } = useApp();
   const [sec, setSec] = useState(route?.param || null);
@@ -764,28 +800,75 @@ export default function Settings() {
   );
 
   /* ------------------------------- privacy ------------------------------- */
+  const profileLabel = { public: 'Everyone', followers: 'Your followers', private: 'Only you' }[privacy.profile] || 'Everyone';
+  const lastSeenLabel = { everyone: 'Everyone', contacts: 'Your contacts', nobody: 'Nobody' }[privacy.lastSeen] || 'Your contacts';
+
   const privacyBody = (
     <div className="ux-set-pad">
-      <div className="ux-card" style={{ padding: 16 }}>
-        <label className="field"><span>Who can see my profile</span>
-          <select value={privacy.profile} onChange={e => savePrivacy({ ...privacy, profile: e.target.value })}>
-            <option value="public">Everyone</option><option value="followers">Followers</option><option value="private">Only me</option>
-          </select>
-        </label>
-        <label className="field"><span>Last seen</span>
-          <select value={privacy.lastSeen} onChange={e => savePrivacy({ ...privacy, lastSeen: e.target.value })}>
-            <option value="everyone">Everyone</option><option value="contacts">My contacts</option><option value="nobody">Nobody</option>
-          </select>
-        </label>
-        <label className="field"><span>Moment audience default</span>
-          <select value={privacy.storyAudience} onChange={e => savePrivacy({ ...privacy, storyAudience: e.target.value })}>
-            <option value="followers">Followers</option><option value="close">Close friends</option><option value="private">Only me</option>
-          </select>
-        </label>
-        <Switch on={!!privacy.readReceipts} label="Send read receipts" onChange={v => savePrivacy({ ...privacy, readReceipts: v })} />
-        <Switch on={!!user.isPrivate} label="Private account (approve followers)" onChange={async v => { await API.updateMe({ isPrivate: v }); refreshMe(); }} />
-        <Switch on={!!user.temporaryIdentity} label="Temporary identity mode (hide real name in public spaces)" onChange={async v => { await API.updateMe({ temporaryIdentity: v }); refreshMe(); }} />
+      {/* At-a-glance summary: the two answers people actually care about. */}
+      <div className="ux-pv-hero">
+        <span className="ux-pv-hero-ic"><Icon name="shield" size={22} /></span>
+        <div>
+          <b>Your profile is visible to {profileLabel.toLowerCase()}</b>
+          <small>Last seen is shared with {lastSeenLabel.toLowerCase()}.</small>
+        </div>
       </div>
+
+      <div className="ux-card ux-pv-card">
+        <div className="ux-pv-head"><Icon name="user" size={16} /><span>Who can see you</span></div>
+        <PrivacyChoice
+          title="Profile"
+          sub="Who can open your profile and see your posts"
+          value={privacy.profile}
+          options={[{ v: 'public', label: 'Everyone' }, { v: 'followers', label: 'Followers' }, { v: 'private', label: 'Only me' }]}
+          onPick={v => savePrivacy({ ...privacy, profile: v })}
+        />
+        <PrivacyChoice
+          title="Last seen"
+          sub="When you were last active in the app"
+          value={privacy.lastSeen}
+          options={[{ v: 'everyone', label: 'Everyone' }, { v: 'contacts', label: 'Contacts' }, { v: 'nobody', label: 'Nobody' }]}
+          onPick={v => savePrivacy({ ...privacy, lastSeen: v })}
+        />
+        <PrivacyChoice
+          title="Moments"
+          sub="Default audience for a new moment"
+          value={privacy.storyAudience}
+          options={[{ v: 'followers', label: 'Followers' }, { v: 'close', label: 'Close friends' }, { v: 'private', label: 'Only me' }]}
+          onPick={v => savePrivacy({ ...privacy, storyAudience: v })}
+        />
+      </div>
+
+      <div className="ux-card ux-pv-card">
+        <div className="ux-pv-head"><Icon name="chat" size={16} /><span>Activity</span></div>
+        <Switch
+          on={!!privacy.readReceipts}
+          label="Send read receipts"
+          hint="When off, people cannot tell whether you have read their message."
+          onChange={v => savePrivacy({ ...privacy, readReceipts: v })}
+        />
+      </div>
+
+      <div className="ux-card ux-pv-card">
+        <div className="ux-pv-head"><Icon name="lock" size={16} /><span>Account protection</span></div>
+        <Switch
+          on={!!user.isPrivate}
+          label="Private account"
+          hint="New followers must be approved before they see anything."
+          onChange={async v => { await API.updateMe({ isPrivate: v }); refreshMe(); }}
+        />
+        <Switch
+          on={!!user.temporaryIdentity}
+          label="Temporary identity"
+          hint="Hides your real name in public spaces like Discover and Communities."
+          onChange={async v => { await API.updateMe({ temporaryIdentity: v }); refreshMe(); }}
+        />
+      </div>
+
+      <p className="ux-pv-foot">
+        <Icon name="info" size={13} />
+        Changing these takes effect immediately. People you have blocked stay blocked from your profile.
+      </p>
     </div>
   );
 
@@ -869,7 +952,16 @@ export default function Settings() {
         {!sec ? menu : (
           <>
             {backHeader(title, META[sec]?.sub)}
-            {bodies[sec]}
+            {/* Keyed on the section so switching tabs clears a previous
+                failure, and scoped to the body so one broken panel can never
+                blank the whole screen again. */}
+            <ErrorBoundary
+              resetKey={sec}
+              title={`${title} could not load`}
+              onBack={() => navigate('settings')}
+            >
+              {bodies[sec]}
+            </ErrorBoundary>
           </>
         )}
       </div>

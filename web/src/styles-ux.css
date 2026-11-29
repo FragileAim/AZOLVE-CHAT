@@ -1337,7 +1337,8 @@ html[data-theme='dark'] .ux-lang-row.muted { color: rgba(255, 255, 255, .50); }
 .ux-set-note.red svg { color: #d9503c; }
 .ux-set-note b { display: block; font-size: 13px; margin-bottom: 2px; }
 
-.ux-set-pad { padding: 12px 16px 0; }
+.ux-set-pad { padding: 12px 16px 0; /* clear the fixed bottom nav so the last
+   card is never trapped behind it */ padding-bottom: 112px; }
 .ux-set-btn {
   width: 100%; height: 48px; border: 0; border-radius: 16px;
   background: var(--ux-blue); color: #fff; font-size: 14px; font-weight: 800;
@@ -2586,4 +2587,204 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
   .ux-edit-field input,
   .ux-edit-field textarea,
   .ux-edit-field select { font-size: 14.5px; }
+}
+
+/* ============================================================================
+   PRIVACY SCREEN
+   ----------------------------------------------------------------------------
+   Replaces a single card of raw <select> dropdowns. A dropdown hides both the
+   alternatives and the consequence of each choice behind a tap; here every
+   option is visible as a pill and each row states what the setting actually
+   means, so the screen can be understood at a glance.
+   ========================================================================== */
+
+/* Labelled toggle rows (Switch with a label). Overrides the older
+   .switch-row in styles-v2.css, which assumed a checkbox input. */
+.ux-set-pad .switch-row,
+.ux-pv-card .switch-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+.ux-pv-card .switch-row:last-child { border-bottom: 0; padding-bottom: 2px; }
+.switch-row .switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.switch-row .switch-text b {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.switch-row .switch-text small {
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.switch-row .switch { margin-top: 2px; flex: none; }
+.switch-row.is-disabled { opacity: .55; }
+
+/* At-a-glance summary */
+.ux-pv-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(31,111,235,.14), rgba(124,58,237,.10));
+  border: 1px solid rgba(31,111,235,.18);
+}
+.ux-pv-hero-ic {
+  width: 44px; height: 44px;
+  flex: none;
+  display: grid; place-items: center;
+  border-radius: 14px;
+  background: var(--azolve-blue);
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(31,111,235,.32);
+}
+.ux-pv-hero b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+.ux-pv-hero small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.4;
+}
+
+/* Grouped cards */
+.ux-pv-card { padding: 4px 16px 8px; margin-bottom: 14px; }
+.ux-pv-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border);
+}
+.ux-pv-head svg { color: var(--azolve-blue); }
+
+/* A single choice row */
+.ux-pv-row { padding: 14px 0; border-bottom: 1px solid var(--border); }
+.ux-pv-row:last-child { border-bottom: 0; }
+.ux-pv-row-head b {
+  display: block;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+.ux-pv-row-head small {
+  display: block;
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+/* Option pills */
+.ux-pv-opts {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin-top: 11px;
+  flex-wrap: wrap;
+}
+.ux-pv-opt {
+  flex: 1 1 0;
+  min-width: 84px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .16s, border-color .16s, color .16s, transform .12s;
+  -webkit-tap-highlight-color: transparent;
+}
+.ux-pv-opt:active { transform: scale(.97); }
+.ux-pv-opt.on {
+  background: rgba(31,111,235,.12);
+  border-color: var(--azolve-blue);
+  color: var(--azolve-blue);
+  box-shadow: 0 2px 10px rgba(31,111,235,.16);
+}
+
+.ux-pv-foot {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 2px 4px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.ux-pv-foot svg { flex: none; margin-top: 2px; }
+
+/* ============================================================================
+   SCREEN ERROR STATE (ErrorBoundary)
+   ========================================================================== */
+.ux-err {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 64px 28px 40px;
+}
+.ux-err-ic {
+  width: 62px; height: 62px;
+  display: grid; place-items: center;
+  border-radius: 20px;
+  background: rgba(255,59,78,.12);
+  color: #FF3B4E;
+  margin-bottom: 4px;
+}
+.ux-err b { font-size: 17px; font-weight: 650; color: var(--text); }
+.ux-err p { margin: 0; max-width: 320px; }
+.ux-err-detail {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 4px !important;
+  word-break: break-word;
+  max-width: 100%;
+}
+.ux-err-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  justify-content: center;
 }

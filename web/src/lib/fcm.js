@@ -236,3 +236,93 @@ export function nativeInCall() {
     return false;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Native shell status, and the exact system dialogs that fix it
+   ---------------------------------------------------------------------------
+   Settings → Notifications reports the Android push chain link by link: a
+   Firebase token, the token registered on the server, notification permission,
+   full-screen-intent permission and the battery exemption. Any one broken link
+   produces the same symptom — the phone stays silent — so each is shown with
+   its real state, and the ones the user can fix get a button that opens the
+   precise system setting.
+
+   Everything below is the only place that talks to `AzolvePush`, the
+   Javascript interface injected by PushBridge.java. None of it may throw: a
+   render-time exception here blanks the entire screen, which is exactly what
+   used to happen, because these six functions were referenced by the Settings
+   screen but had never actually been written.
+--------------------------------------------------------------------------- */
+
+const bridge = () => {
+  try {
+    return window.AzolvePush || null;
+  } catch {
+    return null;
+  }
+};
+
+const unavailable = { ok: false, reason: 'This only works inside the AZOLVE app.' };
+
+/** Parse the shell's status JSON into a stable shape. Never throws. */
+export function nativeStatus() {
+  const b = bridge();
+  if (!b) return null;
+  try {
+    const raw = b.status();
+    if (!raw) return null;
+    const o = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return {
+      platform: o.platform || 'android',
+      token: o.token || '',
+      firebase: !!o.firebase,
+      notifications: !!o.notifications,
+      fullScreen: !!o.fullScreen,
+      batteryOptimised: !!o.batteryOptimised,
+      sdk: Number(o.sdk) || 0,
+      error: o.error || null,
+    };
+  } catch (e) {
+    /* A broken status call must still render the panel, just with every link
+       shown as failing, so the user can still reach the fix buttons. */
+    return {
+      platform: 'android',
+      token: '',
+      firebase: false,
+      notifications: false,
+      fullScreen: false,
+      batteryOptimised: false,
+      sdk: 0,
+      error: String(e?.message || e),
+    };
+  }
+}
+
+/** Server-side view of this account's registered devices. */
+export async function fcmStatus() {
+  try {
+    return await pushStatus();
+  } catch (e) {
+    return { configured: false, devices: 0, projectId: null, reason: String(e?.message || e) };
+  }
+}
+
+const callBridge = (name, ...args) => {
+  const b = bridge();
+  if (!b || typeof b[name] !== 'function') return unavailable;
+  try {
+    const r = b[name](...args);
+    if (r === 'ok' || r === true) return { ok: true };
+    const msg = String(r || '');
+    return { ok: false, reason: msg.startsWith('error:') ? msg.slice(6) : (msg || 'The app could not do that') };
+  } catch (e) {
+    return { ok: false, reason: String(e?.message || e) };
+  }
+};
+
+/** Post a notification from the app itself, with no server involved. */
+export const testLocalNotification = (asCall = true) => callBridge('testNotification', !!asCall);
+
+export const openNotificationSettings = () => callBridge('openNotificationSettings');
+export const openFullScreenSettings = () => callBridge('openFullScreenSettings');
+export const requestBatteryExemption = () => callBridge('requestBatteryExemption');

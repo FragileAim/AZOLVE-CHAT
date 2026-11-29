@@ -137,8 +137,39 @@ export function Avatar({ user, size = 44, showStatus = false, online = false, ri
 }
 
 /* ------------------------------ switch ------------------------------------ */
-export function Switch({ on, onChange, label }) {
-  return <button aria-label={label} aria-pressed={on} className={`switch ${on ? 'on' : ''}`} onClick={() => onChange(!on)} />;
+/* A toggle. With no `label` it is the bare switch, which is what the chat
+   settings rows want (they draw their own text next to it). With a `label` it
+   becomes a full row: the label and an optional explanation on the left, the
+   switch on the right.
+
+   It used to render *only* the button and put `label` in aria-label, so every
+   labelled toggle in Settings and Onboarding appeared as a floating switch
+   with no text beside it — the user could not tell what they were turning on. */
+export function Switch({ on, onChange, label, hint, disabled }) {
+  const toggle = (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={!!on}
+      aria-pressed={!!on}
+      disabled={disabled}
+      className={`switch ${on ? 'on' : ''}`}
+      onClick={() => onChange(!on)}
+    />
+  );
+
+  if (!label) return toggle;
+
+  return (
+    <div className={`switch-row ${on ? 'on' : ''} ${disabled ? 'is-disabled' : ''}`}>
+      <span className="switch-text">
+        <b>{label}</b>
+        {hint && <small>{hint}</small>}
+      </span>
+      {toggle}
+    </div>
+  );
 }
 
 /* ------------------------------ modal ------------------------------------- */
