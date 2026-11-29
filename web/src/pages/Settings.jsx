@@ -498,7 +498,20 @@ function PrivacyChoice({ title, sub, value, options, onPick }) {  return (
 
 export default function Settings() {
   const { user, route, navigate, theme, themePref, setTheme, notify, refreshMe, logout, device, setDevice } = useApp();
-  const [sec, setSec] = useState(route?.param || null);
+  /* `route.param` must be one of SECTIONS; anything else falls back to the
+     menu. Without this an unknown id rendered the header and then nothing at
+     all, which looked like the Settings screen was stuck underneath the page
+     the user came from. */
+  const initialSec = SECTIONS.some(x => x.id === route?.param) ? route.param : null;
+  const [sec, setSec] = useState(initialSec);
+
+  /* The screen stays mounted while the user moves between sections, so a new
+     route param (Profile → Language, for example) has to be applied here. */
+  useEffect(() => {
+    const p = route?.param;
+    if (p && SECTIONS.some(x => x.id === p)) setSec(p);
+    else if (!p) setSec(null);
+  }, [route?.param]);
   const [profile, setProfile] = useState({ displayName: user.displayName || '', bio: user.bio || '', country: user.country || '', language: user.language || 'en', mood: user.mood || '' });
   const [privacy, setPrivacy] = useState(user.privacy || { profile: 'public', lastSeen: 'contacts', readReceipts: true, storyAudience: 'followers' });
   const [prefs, setPrefs] = useState(user.prefs || { autoTranslate: true, notifications: { messages: true, social: true, calls: true } });
@@ -710,22 +723,92 @@ export default function Settings() {
   /* ------------------------------ account -------------------------------- */
   const accountBody = (
     <div className="ux-set-pad">
-      <div className="ux-card" style={{ padding: 16 }}>
-        <div className="avatar-edit">
-          <Avatar user={user} size={72} />
-          <div>
-            <button className="btn ghost btn-sm" onClick={() => avRef.current?.click()}>Change photo</button>
-            <input ref={avRef} type="file" accept="image/*" hidden onChange={e => e.target.files[0] && changeAvatar(e.target.files[0])} />
-            <p className="muted small">@{user.username} · {user.email || user.phone}</p>
-          </div>
+      {/* Identity card: who you are, at a glance, with the photo action on the
+          avatar itself instead of a button buried in a form. */}
+      <div className="ux-ac-hero">
+        <div className="ux-ac-av">
+          <Avatar user={user} size={76} />
+          <button
+            type="button"
+            className="ux-ac-avcam"
+            onClick={() => avRef.current?.click()}
+            aria-label="Change profile photo"
+          >
+            <Icon name="camera" size={13} />
+          </button>
+          <input ref={avRef} type="file" accept="image/*" hidden onChange={e => e.target.files[0] && changeAvatar(e.target.files[0])} />
         </div>
-        <div className="field-row" style={{ marginTop: 14 }}>
-          <label className="field"><span>Display name</span><input value={profile.displayName} onChange={e => setProfile(p => ({ ...p, displayName: e.target.value }))} /></label>
-          <label className="field"><span>Country</span><input value={profile.country} onChange={e => setProfile(p => ({ ...p, country: e.target.value.toUpperCase().slice(0, 2) }))} /></label>
+        <div className="ux-ac-id">
+          <b>{user.displayName || 'Your name'}</b>
+          <small>@{user.username}</small>
+          <small className="ux-ac-mail">{user.email || user.phone}</small>
         </div>
-        <label className="field"><span>Bio</span><textarea rows={3} value={profile.bio} onChange={e => setProfile(p => ({ ...p, bio: e.target.value }))} maxLength={160} /></label>
-        <label className="field"><span>Mood status</span><input value={profile.mood} onChange={e => setProfile(p => ({ ...p, mood: e.target.value }))} placeholder="🎧 Focused" /></label>
-        <button className="ux-set-btn" style={{ marginTop: 14 }} onClick={saveProfile} disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+      </div>
+
+      <div className="ux-card ux-ac-card">
+        <div className="ux-ac-head"><Icon name="user" size={15} /><span>Your details</span></div>
+
+        <label className="ux-ac-field">
+          <span>Display name</span>
+          <input
+            value={profile.displayName}
+            maxLength={40}
+            placeholder="How your name appears"
+            onChange={e => setProfile(p => ({ ...p, displayName: e.target.value }))}
+          />
+          <em>{profile.displayName.length}/40</em>
+        </label>
+
+        <label className="ux-ac-field">
+          <span>Bio</span>
+          <textarea
+            rows={3}
+            value={profile.bio}
+            maxLength={160}
+            placeholder="A line or two about you"
+            onChange={e => setProfile(p => ({ ...p, bio: e.target.value }))}
+          />
+          <em>{profile.bio.length}/160</em>
+        </label>
+
+        <div className="ux-ac-two">
+          <label className="ux-ac-field">
+            <span>Country</span>
+            <input
+              value={profile.country}
+              maxLength={2}
+              placeholder="IN"
+              onChange={e => setProfile(p => ({ ...p, country: e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) }))}
+            />
+          </label>
+          <label className="ux-ac-field">
+            <span>Mood</span>
+            <input
+              value={profile.mood}
+              maxLength={40}
+              placeholder="Focused"
+              onChange={e => setProfile(p => ({ ...p, mood: e.target.value }))}
+            />
+          </label>
+        </div>
+
+        <label className="ux-ac-field">
+          <span>Your language</span>
+          <select value={profile.language} onChange={e => setProfile(p => ({ ...p, language: e.target.value }))}>
+            {LANGS.map(l => (
+              <option key={l.code} value={l.code}>
+                {l.native === l.label ? l.native : `${l.native} — ${l.label}`}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="ux-ac-save">
+        <button className="ux-set-btn" onClick={saveProfile} disabled={saving}>
+          {saving ? 'Saving…' : 'Save changes'}
+        </button>
+        <button className="ux-set-btn ghost" onClick={() => navigate('profile')}>View my profile</button>
       </div>
     </div>
   );
@@ -960,7 +1043,7 @@ export default function Settings() {
               title={`${title} could not load`}
               onBack={() => navigate('settings')}
             >
-              {bodies[sec]}
+              {bodies[sec] || menu}
             </ErrorBoundary>
           </>
         )}

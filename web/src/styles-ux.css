@@ -962,9 +962,15 @@ html[data-theme='dark'] .ux-tag.plain { background: rgba(255, 255, 255, .08); }
 .ux-pf-btn.sq { flex: none; width: 48px; }
 .ux-pf-btn:disabled { opacity: .5; }
 .ux-pf-body { padding: 0 20px; position: relative; }
+/* A soft multi-stop mesh instead of a flat two-colour ramp, so a profile
+   without a cover photo still looks designed rather than unfinished. */
 .ux-pf-cover-fallback {
   width: 100%; height: 100%;
-  background: linear-gradient(135deg, var(--ux-blue), var(--ux-soft) 55%, var(--ux-amber));
+  background:
+    radial-gradient(120% 90% at 12% 8%, rgba(255,255,255,.32), transparent 55%),
+    radial-gradient(90% 80% at 88% 20%, rgba(124,58,237,.55), transparent 60%),
+    radial-gradient(80% 70% at 70% 100%, rgba(255,183,77,.55), transparent 62%),
+    linear-gradient(135deg, #2E6BE6 0%, #6B4BE6 48%, #E8A33D 100%);
 }
 .ux-pf-note {
   margin: 10px 0 0; font-size: 12.5px; line-height: 1.45;
@@ -2788,3 +2794,163 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
   flex-wrap: wrap;
   justify-content: center;
 }
+
+/* Fades page content out before it reaches the floating bottom nav, so nothing
+   shows through the gap beneath the pill. */
+.nav-scrim {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  height: calc(104px + env(safe-area-inset-bottom, 0px));
+  pointer-events: none;
+  z-index: 55;
+  background: linear-gradient(to top,
+    var(--bg) 0%,
+    var(--bg) 62%,
+    color-mix(in srgb, var(--bg) 70%, transparent) 84%,
+    transparent 100%);
+}
+@media (min-width: 900px) { .nav-scrim { display: none; } }
+
+/* ============================================================================
+   SETTINGS -> ACCOUNT
+   A profile editor: identity first, then grouped fields with counters, then a
+   clear save action. The old screen was a bare stack of inputs with one Save
+   button and no indication of limits or what was already saved.
+   ========================================================================== */
+.ux-ac-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px;
+  margin-bottom: 14px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(31,111,235,.13), rgba(124,58,237,.09));
+  border: 1px solid rgba(31,111,235,.16);
+}
+.ux-ac-av { position: relative; flex: none; }
+.ux-ac-avcam {
+  position: absolute;
+  right: -2px; bottom: -2px;
+  width: 26px; height: 26px;
+  border-radius: 999px;
+  border: 2.5px solid var(--bg);
+  background: var(--azolve-blue);
+  color: #fff;
+  display: grid; place-items: center;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(31,111,235,.4);
+}
+.ux-ac-id { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ux-ac-id b {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ux-ac-id small { font-size: 13px; color: var(--text-2); }
+.ux-ac-id .ux-ac-mail {
+  font-size: 12px;
+  color: var(--text-2);
+  opacity: .8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ux-ac-card { padding: 4px 16px 16px; margin-bottom: 14px; }
+.ux-ac-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 14px 0 4px;
+  font-size: 12px; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase;
+  color: var(--text-2);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.ux-ac-head svg { color: var(--azolve-blue); }
+
+.ux-ac-field { position: relative; display: block; padding: 12px 0 4px; }
+.ux-ac-field > span {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.ux-ac-field input,
+.ux-ac-field textarea,
+.ux-ac-field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 15px;
+  font-family: inherit;
+  line-height: 1.4;
+  outline: none;
+  transition: border-color .16s, background .16s;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.ux-ac-field textarea { resize: vertical; min-height: 84px; }
+.ux-ac-field input:focus,
+.ux-ac-field textarea:focus,
+.ux-ac-field select:focus {
+  border-color: var(--azolve-blue);
+  background: var(--surface);
+}
+/* Counter sits on the label line, top-right, so it is in the same place on
+   every field regardless of how tall the input is. */
+.ux-ac-field > em {
+  position: absolute;
+  top: 13px;
+  right: 2px;
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  opacity: .8;
+}
+
+.ux-ac-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+.ux-ac-save { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.ux-ac-save .ux-set-btn { width: 100%; }
+
+/* Profile completeness nudge — only shown while something is actually missing. */
+.ux-pf-nudge {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 14px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  border: 1px solid rgba(31,111,235,.20);
+  background: linear-gradient(135deg, rgba(31,111,235,.10), rgba(124,58,237,.07));
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform .12s, background .16s;
+}
+.ux-pf-nudge:active { transform: scale(.985); }
+.ux-pf-nudge-ic {
+  width: 34px; height: 34px; flex: none;
+  display: grid; place-items: center;
+  border-radius: 11px;
+  background: var(--azolve-blue);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(31,111,235,.3);
+}
+.ux-pf-nudge-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ux-pf-nudge-txt b { font-size: 13.5px; font-weight: 650; }
+.ux-pf-nudge-txt small { font-size: 12px; line-height: 1.4; color: var(--text-2); }
+.ux-pf-nudge > svg { flex: none; color: var(--text-2); }

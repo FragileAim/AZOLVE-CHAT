@@ -347,6 +347,12 @@ export default function Profile() {
                 {user.country}
               </span>
             )}
+            {user.mood && (
+              <span className="ux-tag plain">
+                <Icon name="smile" size={12} />
+                {user.mood}
+              </span>
+            )}
           </div>
 
           <div className="ux-pf-stats">
@@ -360,6 +366,27 @@ export default function Profile() {
               <b>{counts.following}</b><span>Following</span>
             </button>
           </div>
+
+          {isMe && (() => {
+            /* A short, honest nudge: only the things that are genuinely
+               missing, and only when something is. It disappears the moment
+               the profile is filled in. */
+            const missing = [];
+            if (!user.bio) missing.push('a bio');
+            if (!user.mood) missing.push('a mood');
+            if (!user.country) missing.push('your country');
+            if (!missing.length) return null;
+            return (
+              <button type="button" className="ux-pf-nudge" onClick={() => setEditing(true)}>
+                <span className="ux-pf-nudge-ic"><Icon name="sparkles" size={15} /></span>
+                <span className="ux-pf-nudge-txt">
+                  <b>Finish your profile</b>
+                  <small>Add {missing.join(', ')} so people know who they are talking to.</small>
+                </span>
+                <Icon name="chevron" size={16} />
+              </button>
+            );
+          })()}
 
           <div className="ux-pf-actions">
             {isMe ? (
@@ -408,7 +435,7 @@ export default function Profile() {
                 <small>Joined {joinedLabel(user.createdAt)}</small>
               </div>
               {[
-                { icon: 'settings', tone: 'blue', title: 'Settings', sub: 'Profile, privacy and security', to: 'settings' },
+                { icon: 'settings', tone: 'blue', title: 'Settings', sub: 'Profile, privacy and security', to: null },
                 { icon: 'bell', tone: 'green', title: 'Notifications', sub: 'Messages, calls and activity', to: 'notifications' },
                 { icon: 'translate', tone: 'amber', title: 'Language & translation', sub: 'What gets translated for you', to: 'language' },
                 { icon: 'moon', tone: 'blue', title: 'Appearance', sub: 'Light, dark or follow system', to: 'appearance' },
@@ -418,7 +445,12 @@ export default function Profile() {
                   key={row.to}
                   type="button"
                   className="ux-pf-account-row"
-                  onClick={() => navigate('settings', row.to)}
+                  /* `to` is a Settings *section id*, not a page name. The Settings row
+                     has no section of its own — it opens the Settings menu — so it
+                     passes null. Passing 'settings' here used to set the section to
+                     an id that does not exist, and the screen rendered a header with
+                     nothing under it. */
+                  onClick={() => navigate('settings', row.to || undefined)}
                 >
                   <span className={`ux-pf-account-ic ${row.tone}`}><Icon name={row.icon} size={17} /></span>
                   <span className="ux-pf-account-main"><b>{row.title}</b><small>{row.sub}</small></span>

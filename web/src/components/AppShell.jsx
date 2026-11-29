@@ -201,6 +201,11 @@ export default function AppShell() {
         <div className="page-wrap" key={page + ":" + (route.param || "")}>{content}</div>
       </main>
 
+      {/* Content used to scroll through the transparent gap under the floating
+          nav pill, so stray text showed below it. This scrim fades the page out
+          before it reaches the nav. */}
+      <div className="nav-scrim" aria-hidden="true" />
+
       <nav className="mobile-nav">
         {MOBILE_LEFT.map(n => (
           <button key={n.id} className={page === n.id ? 'active' : ''} onClick={() => navigate(n.id)}>

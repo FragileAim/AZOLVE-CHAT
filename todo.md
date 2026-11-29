@@ -296,3 +296,29 @@
 ### Build
 - [x] Bump 1.1.21 / versionCode 31 (Android), CURRENT_PROJECT_VERSION 31 / MARKETING_VERSION 1.1.21 (iOS), UA string.
 - [x] Rebuilt live APK (no demo data) + iOS zip; verified `versionCode 31` / `1.1.21`, `demo:0`, privacy + boundary code present in the bundle.
+
+## v1.1.22 — Settings rendered "under" Profile + Account page pass
+
+### 1. "The Settings page is rendering under the Profile window"
+- [x] **Root cause:** the new "Your account" card on Profile passed `to: 'settings'`, but the second argument of `navigate(page, param)` is a Settings **section id**, not a page name. `'settings'` is not in `SECTIONS`, so `bodies['settings']` was `undefined` and the screen rendered a back-header reading "Settings" with **nothing underneath it**. The user read that empty page as Settings stuck underneath Profile.
+- [x] `to: 'settings'` → `to: null` for the Settings row; `onClick` now calls `navigate('settings', row.to || undefined)`.
+- [x] **Second guard:** `useState(route?.param || null)` accepted any string. Now `initialSec` only accepts ids that exist in `SECTIONS`, plus a `useEffect` on `route?.param` so Profile → Language (a real section) still jumps straight into it while the screen stays mounted.
+- [x] **Third guard:** body render is now `bodies[sec] || menu` — an unknown id can never again produce a blank screen.
+- [x] Verified by screenshot: the account-card Settings row now opens the real Settings menu (`dbg-3-fromcard.png`).
+
+### 2. Content bleeding under the floating nav
+- [x] The bottom nav is an opaque floating pill (`bottom: calc(14px + safe-area)`, `height: 66px`, `z-index: 60`). Page content scrolled through the **transparent gap beneath it**, so stray text appeared below the pill.
+- [x] Added `.nav-scrim` (fixed, `height: calc(104px + safe-area)`, `pointer-events: none`, `z-index: 55`) fading `--bg` → transparent, hidden at `min-width: 900px`.
+
+### 3. Account page (Profile + Settings → Account)
+- [x] **Settings → Account** rewritten as an identity-first editor: `.ux-ac-hero` (avatar 76 with camera badge + hidden file input, name, @username, email), `.ux-ac-card` "Your details", fields for Display name (40-char counter), Bio (160-char counter), Country + Mood in a 2-col grid, language `<select>`, and a save block with "Save changes" + "View my profile".
+- [x] Character counters fixed — they were absolutely positioned at `bottom:-14px` (under the input); now `top:13px; right:2px` on the label line.
+- [x] Language dropdown read "English — English"; now collapses when `native === label`.
+- [x] **Profile page:** mood chip added to the tag row, `.ux-pf-cover-fallback` replaced the flat two-colour ramp (hard edge) with a multi-stop mesh gradient, and an `isMe`-only `.ux-pf-nudge` "Finish your profile" card that lists only what is genuinely missing and disappears once filled.
+- [x] `Switch` now renders its label + hint (it previously rendered only the toggle and put the label in `aria-label`, so every labelled toggle was a floating switch with no text).
+- [x] Screenshots reviewed in light and dark: `acc2-{light,dark}-{top,mid,bot}.png`, `acc3-settings-{top,bot}.png`.
+
+### Build
+- [x] Bump 1.1.22 / versionCode 32 (Android), CURRENT_PROJECT_VERSION 32 / MARKETING_VERSION 1.1.22 (iOS), UA string.
+- [x] Rebuilt live APK with `APP_URL=https://azolve-chat.onrender.com` (never omit — the script defaults to offline demo mode). Verified `versionCode 32` / `1.1.22`, `demo:0`, `APP_URL` in BuildConfig, and the new `ux-pf-nudge` / `nav-scrim` / `ux-ac-hero` / `screen crashed` markers present in the bundle.
+- [x] iOS zip rebuilt (`outputs/AZOLVE-CHAT-iOS-1.1.22.zip`).
