@@ -359,3 +359,26 @@
 - [x] Confirmed `GROQ_API_KEY` present on Render and commit `2be2e97` deployed live.
 - [x] `web/dist-demo` untracked + gitignored (it is a build artifact `build-android.sh` regenerates); verified a clean build still succeeds.
 - [ ] Known limitation: Whisper's Hindi/Gujarati accuracy is weaker than English on synthetic audio. Re-test with real human speech; if Indic accuracy is still poor, Sarvam AI is the targeted alternative.
+
+---
+
+## v1.1.24 — Follow redirect, hidden Save button, invisible chat composer
+
+All three were reproduced with Playwright at 390x844 **before** any code changed.
+
+- [x] **Bug 1 — Follow redirected to Discover.** `Explore.jsx` "Suggested for you" cards rendered `<button onClick={() => navigate('people')}>Follow</button>`: it never called the follow API, it only navigated. Now `toggleFollow(u)` calls `API.follow(u.id)`, flips the label optimistically, trusts the server's `{following}` answer, rolls back on error, and **never navigates**. The card list now comes from `API.suggestions()`, which already excludes people you follow, so a tap can never accidentally unfollow.
+- [x] **Bugs 2 & 3 — shared root cause found.** `.app > :not(.rail) { position: relative; z-index: 1 }` in `styles-v3.css` also matched `.nav-scrim`, overriding its `position: fixed`. The 104px scrim therefore became a **flex child**, so `.main` was 740px instead of 844px and clipped its overflow. Everything anchored to the bottom of a screen lost its last 104px:
+  - the chat composer (`742–844`) was clipped away entirely — `elementFromPoint` over the textarea returned `DIV.app`, so it could not be seen *or* focused;
+  - the edit-profile Save button (`752–804`) was clipped the same way. `.ux-edit` is `position:fixed` but `.page-wrap` has a leftover `transform` from `pageIn`, which makes `.page-wrap` its containing block — 740px, not the viewport.
+- [x] Fixed the selector at the source: `.app > :not(.rail):not(.nav-scrim):not(.mobile-nav)`. Added a defensive `.app > .nav-scrim { position: fixed; ... }` in `styles-ux.css` (loaded last) and `.chat-pane, .chat-list-pane { height: 100% }` so they fill their parent instead of assuming `100dvh`.
+- [x] The nav scrim is now hidden whenever the nav is hidden (`has-active` chat, `.ux-edit`, `.ux-ai`) — there is nothing to fade under a nav that is not there.
+- [x] **Edit profile:** added a header **Save** button (`type="submit" form="ux-edit-form"`) so there is always a save action on screen before scrolling; the footer "Save changes" stays as the primary action.
+- [x] **AI screen:** hiding the nav there (it is a full-screen conversation) keeps its composer above the fold — previously it ended up behind the floating pill once `.main` grew to full height.
+
+### Verification (Playwright, real accounts, real DM, real API)
+- [x] Follow: URL stays `#/explore`, `POST /api/users/:id/follow` fires, label goes `Follow → Following → Follow` over two taps.
+- [x] Chat: textarea receives focus, typing works, Enter sends, message appears in the thread, textarea clears. `elementFromPoint` over the textarea is `TEXTAREA` at 390x844, 390x700, 360x640, 412x915 and 390x500.
+- [x] Edit profile: Save is the topmost hit element at 390x844, 390x700 and 360x640; header Save saves, sheet closes, bio persists on the profile.
+- [x] Sweep of chats / explore / people / communities / profile / settings / ai: `mainH` 844 everywhere, no page errors, no body overflow.
+- [x] APK `versionCode 34` / `1.1.24`, `demo:0`, bundle `index-DZlF_uiK.js` matches the web build, `APP_URL` = live URL, fixes present in the packaged CSS/JS.
+- [x] iOS zip `1.1.24` (build 34) with the same bundle hash.

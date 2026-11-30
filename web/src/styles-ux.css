@@ -617,7 +617,8 @@ html[data-theme='dark'] .mobile-nav .mn-center.open { background: var(--surface)
 
 /* conversation is full-screen: the nav steps aside */
 body:has(.ux-screen.cv) .mobile-nav,
-body:has(.ux-edit) .mobile-nav { display: none !important; }
+body:has(.ux-edit) .mobile-nav,
+body:has(.ux-ai) .mobile-nav { display: none !important; }
 
 /* --------------------------------- welcome -------------------------------- */
 .ux-welcome {
@@ -2978,3 +2979,54 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
   from { opacity: 0; transform: translate(-50%, -4px); }
   to   { opacity: 1; transform: translate(-50%, 0); }
 }
+
+/* ============================================================================
+   BOTTOM-ANCHORED LAYOUT (v1.1.24)
+   `.app > :not(.rail)` in styles-v3.css used to force `position: relative` on
+   the nav scrim, so the scrim became a flex child 104px tall. `.main` was then
+   104px shorter than the viewport and clipped its overflow, which hid the chat
+   composer and the edit-profile Save button completely. The selector is fixed
+   at the source; these rules keep the scrim out of flow no matter what loads
+   after it, and hide it whenever the bottom nav is hidden (there is nothing to
+   fade under a nav that is not there).
+   ========================================================================== */
+.app > .nav-scrim {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  z-index: 55;
+  pointer-events: none;
+}
+body:has(.chats-layout.has-active) .nav-scrim,
+body:has(.ux-edit) .nav-scrim,
+body:has(.ux-ai) .nav-scrim { display: none; }
+
+/* Fill the parent instead of the viewport. `100dvh` overshoots whenever the
+   app frame is shorter than the viewport (it was, by 104px), and on Android
+   WebView it also counts the area behind the system navigation bar. */
+.chat-pane,
+.chat-list-pane { height: 100%; }
+
+/* Follow button on the "Suggested for you" cards: solid blue while not
+   following, quiet outline once you follow, so the state is obvious. */
+.ux-sugg-card button.ux-sugg-follow.on {
+  background: transparent;
+  color: var(--text);
+  box-shadow: inset 0 0 0 1.5px var(--ux-hairline);
+}
+
+.ux-edit-top-save {
+  flex: none;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ux-blue);
+  color: #fff;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 8px 18px -10px var(--ux-blue-glow);
+}
+.ux-edit-top-save:disabled { opacity: .45; box-shadow: none; cursor: default; }

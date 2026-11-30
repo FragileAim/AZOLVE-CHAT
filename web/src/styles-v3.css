@@ -132,7 +132,13 @@ p { letter-spacing: -.004em; }
 /* Everything sits above the ambient glow — except the rail, which must stay
    fixed. The old `.app > *` rule forced the rail back into flow, so it took up
    its own width *and* the main's margin-left, leaving a dead 92px gap. */
-.app > :not(.rail) { position: relative; z-index: 1; }
+/* Fixed overlays must stay out of flow. This selector used to match
+   `.nav-scrim` as well, which silently turned the 104px scrim into a flex
+   child: it ate 104px of `.app`, leaving `.main` 104px shorter than the
+   viewport. Every screen that anchors something to the bottom (the chat
+   composer, the edit-profile Save button) was then clipped away. Same class
+   of bug as the `.more-sheet` one noted in styles-ux.css. */
+.app > :not(.rail):not(.nav-scrim):not(.mobile-nav) { position: relative; z-index: 1; }
 .app > .rail { position: fixed; top: 0; bottom: 0; left: 0; z-index: 60; }
 
 /* ------------------------------ scrollbars ------------------------------- */

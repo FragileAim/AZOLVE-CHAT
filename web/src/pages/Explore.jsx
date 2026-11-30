@@ -255,6 +255,11 @@ export default function Explore() {
   const [explore, setExplore] = useState(null);
   const [trending, setTrending] = useState([]);
   const [people, setPeople] = useState([]);
+  /* Follow state for the "Suggested for you" cards. The follow endpoint
+     toggles, so the button has to know what it is toggling *from* — before
+     this it just navigated to Discover and never called the API at all. */
+  const [following, setFollowing] = useState({});
+  const [followBusy, setFollowBusy] = useState({});
   const [q, setQ] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [composer, setComposer] = useState(false);
@@ -273,8 +278,29 @@ export default function Explore() {
     loadExplore();
     API.trending().then(r => setTrending(r.trending || [])).catch(() => { });
     API.moments().then(r => setMoments(r.moments || [])).catch(() => { });
-    API.directory('', 6).then(r => setPeople((r.users || []).filter(u => u.id !== user.id).slice(0, 4))).catch(() => { });
+    /* `/users/suggestions` already excludes anyone you follow, so the Follow
+       button always starts from "not following" and a tap is a real follow. */
+    API.suggestions()
+      .then(r => setPeople((r.users || []).filter(u => u.id !== user.id).slice(0, 4)))
+      .catch(() => { });
   }, []);
+
+  const toggleFollow = async (u) => {
+    if (followBusy[u.id]) return;
+    const next = !following[u.id];
+    setFollowing(f => ({ ...f, [u.id]: next }));
+    setFollowBusy(b => ({ ...b, [u.id]: true }));
+    try {
+      const r = await API.follow(u.id);
+      setFollowing(f => ({ ...f, [u.id]: !!r?.following }));
+      notify(r?.following ? `Following ${u.displayName}` : `Unfollowed ${u.displayName}`, 'ok');
+    } catch (e) {
+      setFollowing(f => ({ ...f, [u.id]: !next }));
+      notify(e.message, 'err');
+    } finally {
+      setFollowBusy(b => { const n = { ...b }; delete n[u.id]; return n; });
+    }
+  };
 
   const searchPeople = async (e) => {
     e.preventDefault();
@@ -386,7 +412,15 @@ export default function Explore() {
                     <b>{u.displayName}</b>
                     <span>{langOf(u.language).label} · {u.country || 'Global'}</span>
                   </button>
-                  <button type="button" onClick={() => navigate('people')}>Follow</button>
+                  <button
+                    type="button"
+                    className={`ux-sugg-follow${following[u.id] ? ' on' : ''}`}
+                    onClick={() => toggleFollow(u)}
+                    disabled={!!followBusy[u.id]}
+                    aria-pressed={!!following[u.id]}
+                  >
+                    {followBusy[u.id] ? '…' : following[u.id] ? 'Following' : 'Follow'}
+                  </button>
                 </div>
               ))}
               {people.length === 0 && trending.slice(0, 3).map(t => (

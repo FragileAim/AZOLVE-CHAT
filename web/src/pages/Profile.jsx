@@ -44,7 +44,16 @@ function EditProfile({ user, onClose, onSaved }) {
           <Icon name="back" size={19} />
         </button>
         <div className="ux-edit-title">Edit profile</div>
-        <div style={{ width: 40, flex: 'none' }} />
+        {/* A save action in the header is always on screen, even before the
+            form is scrolled. The footer button stays as the primary action. */}
+        <button
+          type="submit"
+          form="ux-edit-form"
+          className="ux-edit-top-save"
+          disabled={busy || !form.displayName.trim()}
+        >
+          {busy ? 'Saving…' : 'Save'}
+        </button>
       </div>
 
       <form className="ux-scroll ux-edit-body" onSubmit={save} id="ux-edit-form">
