@@ -903,6 +903,11 @@ function CallStageInner({ call, onClose, onRedial }) {
     : '';
   const capLang = capLine ? langOf(capLine.lang || 'en').code?.toUpperCase() : '';
 
+  /* While live captions are still warming up the badge stays an icon. Only a
+     real state — listening, or a failure worth reading — earns a line of text,
+     so the call status is the only thing competing for that strip. */
+  const showLiveText = liveOn && ['listening', 'error', 'unsupported'].includes(liveStatus.state);
+
   return (
     <div className={`ux-call ${minimized ? 'is-min' : ''}`}>
       <audio ref={remoteAudioRef} autoPlay playsInline className="cv-remote-audio" />
@@ -925,15 +930,15 @@ function CallStageInner({ call, onClose, onRedial }) {
             <div className="who">
               <Avatar user={call.peer} size={128} ring />
               <b>{call.peer?.displayName || 'Unknown'}</b>
-              <small>
-                {statusText}
-                {phase === 'ringing' && <span className="cv-dots" style={{ marginLeft: 6 }}><i /><i /><i /></span>}
-                {/* A video call with no inbound video yet used to look like a
-                    dead call. Say what is actually happening instead. */}
-                {video && phase === 'active' && !remoteHasVideo && (
-                  <span className="cv-wait-video"> · their camera is off</span>
-                )}
-              </small>
+              {/* The header already states the phase, so this line only adds
+                  what the header cannot: an animated "still ringing" cue and
+                  the one case where a connected video call has no picture. */}
+              {phase === 'ringing' && (
+                <span className="cv-dots" aria-hidden><i /><i /><i /></span>
+              )}
+              {video && phase === 'active' && !remoteHasVideo && (
+                <small className="cv-wait-video">their camera is off</small>
+              )}
               {phase === 'active' && !video && <Waveform level={level} bars={30} active={!muted} />}
             </div>
           </div>
@@ -964,29 +969,33 @@ function CallStageInner({ call, onClose, onRedial }) {
         </button>
       </div>
 
-      {/* Phase pill. One glance tells you whether it is still ringing, still
-          connecting, or already connected and for how long. */}
-      <div className={`ux-call-phase ${phase}`} role="status" aria-live="polite">
-        <span className="dot" aria-hidden />
-        {statusText}
-      </div>
+      {/* The header carries the phase. There used to be a second pill pinned
+          here at top:84px, which landed straight on top of the header's own
+          status line and made the screen read "Ringing… Ringing…". */}
 
-      {/* live translation badge */}
+      {/* live translation badge — one compact toggle. When live is off it is
+          just the icon, so it stops competing with the call status for the
+          same strip of screen. */}
       <button
         type="button"
-        className={`ux-call-live ${liveOn && liveStatus.state === 'listening' ? '' : 'off'}`}
+        className={`ux-call-live ${liveOn ? '' : 'off'}${showLiveText ? '' : ' icon-only'}`}
         onClick={() => setLiveOn(v => !v)}
+        aria-label={liveOn ? 'Turn live translation off' : 'Turn live translation on'}
+        aria-pressed={liveOn}
         title={liveStatus.state === 'error'
           ? `Live captions could not start: ${liveReasonText(liveStatus.error, liveStatus.detail)}`
           : 'Toggle live translation'}
       >
         <Icon name="translate" size={14} />
-        {liveStatus.state === 'listening'
-          ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}`
-          : liveStatus.state === 'error'
-            ? (liveStatus.error === 'quota' ? 'Live busy · retrying' : 'Live unavailable')
-            : liveStatus.state === 'unsupported' ? 'Live unsupported'
-              : liveOn ? 'Live starting…' : 'Live translation off'}
+        {showLiveText && (
+          <span>
+            {liveStatus.state === 'listening'
+              ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}`
+              : liveStatus.state === 'error'
+                ? (liveStatus.error === 'quota' ? 'Live busy · retrying' : 'Live unavailable')
+                : liveStatus.state === 'unsupported' ? 'Live unsupported' : 'Live starting…'}
+          </span>
+        )}
       </button>
 
       {/* A failed caption attempt used to be silent apart from the badge
@@ -997,8 +1006,10 @@ function CallStageInner({ call, onClose, onRedial }) {
         </div>
       )}
 
-      {/* self view */}
-      {(video || phase === 'ringing') && (
+      {/* self view. While the call is still ringing an empty "Camera off"
+          box is just a grey rectangle parked over the top-right controls, so
+          it only appears once there is a real preview to show. */}
+      {(video || phase === 'ringing') && (phase === 'active' || phase === 'connecting') && (
         <div
           className="ux-call-self"
           style={pipPos.x || pipPos.y ? { left: pipPos.x, top: pipPos.y, right: 'auto' } : undefined}
@@ -1144,11 +1155,13 @@ function CallStageInner({ call, onClose, onRedial }) {
         </button>
       </div>
 
-      <p className="ux-call-note">
-        {phase === 'ringing'
-          ? (ringLeft ? `Ringing… ${ringLeft}s left` : 'Waiting for the other person to answer…')
-          : `${fmtDur(seconds)} · ${turnReady ? 'peer-to-peer media' : 'direct connection'}${peerMuted ? ' · they are muted' : ''}`}
-      </p>
+      {/* Connection detail for a live call only. The ringing countdown that
+          used to live here duplicated the header and the pill. */}
+      {phase === 'active' && (
+        <p className="ux-call-note">
+          {`${fmtDur(seconds)} · ${turnReady ? 'peer-to-peer media' : 'direct connection'}${peerMuted ? ' · they are muted' : ''}`}
+        </p>
+      )}
     </div>
   );
 }

@@ -3030,3 +3030,88 @@ body:has(.ux-ai) .nav-scrim { display: none; }
   box-shadow: 0 8px 18px -10px var(--ux-blue-glow);
 }
 .ux-edit-top-save:disabled { opacity: .45; box-shadow: none; cursor: default; }
+
+/* ------------------- call stage de-clutter (v1.1.25) ---------------------
+   The ringing screen used to print the same status three times and park an
+   empty "Camera off" rectangle over the top-right controls. One status line
+   now lives in the header; everything else is either a control or silence.
+------------------------------------------------------------------------- */
+.ux-call-live.icon-only {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .38);
+  color: rgba(255, 255, 255, .78);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14);
+  backdrop-filter: blur(12px);
+}
+.ux-call-live.icon-only:hover { color: #fff; }
+
+.ux-call-audio .who .cv-dots { margin-top: 2px; }
+.ux-call-audio .who .cv-dots i { background: rgba(255, 255, 255, .8); }
+.ux-call-audio .who small.cv-wait-video {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, .55);
+}
+
+/* ------------------------- notifications list (v1.1.25) ------------------ */
+.ux-notif-list {
+  margin: 10px 20px 0;
+  display: grid;
+  gap: 8px;
+}
+.ux-notif {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 1px 4px rgba(13, 18, 32, .08);
+  text-align: left;
+  font-family: var(--font);
+  cursor: pointer;
+}
+.ux-notif:active { transform: scale(.995); }
+.ux-notif.unread { box-shadow: 0 1px 4px rgba(13, 18, 32, .08), inset 3px 0 0 var(--ux-blue); }
+.ux-notif-ic {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(43, 80, 255, .10);
+  color: var(--ux-blue);
+}
+.ux-notif-ic.rose { background: rgba(255, 59, 78, .12); color: var(--ux-danger); }
+.ux-notif-ic.amber { background: rgba(245, 165, 36, .16); color: #b4740a; }
+.ux-notif-ic.green { background: rgba(31, 191, 117, .14); color: #128a54; }
+.ux-notif-ic.red { background: rgba(255, 59, 78, .12); color: var(--ux-danger); }
+.ux-notif-ic.grey { background: rgba(13, 18, 32, .07); color: var(--text-3); }
+html[data-theme='dark'] .ux-notif-ic.grey { background: rgba(255, 255, 255, .08); }
+.ux-notif-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ux-notif-main .tx {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ux-notif-main .mt { font-size: 11.5px; font-weight: 600; color: var(--text-3); }
+.ux-notif-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ux-blue);
+}

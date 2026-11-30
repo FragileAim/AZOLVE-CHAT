@@ -382,3 +382,30 @@ All three were reproduced with Playwright at 390x844 **before** any code changed
 - [x] Sweep of chats / explore / people / communities / profile / settings / ai: `mainH` 844 everywhere, no page errors, no body overflow.
 - [x] APK `versionCode 34` / `1.1.24`, `demo:0`, bundle `index-DZlF_uiK.js` matches the web build, `APP_URL` = live URL, fixes present in the packaged CSS/JS.
 - [x] iOS zip `1.1.24` (build 34) with the same bundle hash.
+
+---
+
+# v1.1.25 — Request 12
+
+## Issue 3 — Multiple progress indicators on the call screen
+- [x] Remove the `.ux-call-phase` overlay pill from the ringing/active screen (it sits at top 84px and overlaps the header)
+- [x] Stop repeating `statusText` inside `.ux-call-audio .who small` (keep only the ringing dots)
+- [x] Stop repeating "Ringing… Ns left" in `.ux-call-note` (only show for connected calls)
+- [x] Hide the "Live translation" badge text when live is off (icon-only compact toggle)
+- [x] Hide the "Camera off" PiP during ringing so it cannot sit over the top-right controls
+
+## Issue 2 — Notifications hub (likes, stories, connection requests)
+- [x] Build `web/src/pages/Notifications.jsx` backed by `API.notifications()` + `API.contactRequests()`
+- [x] Accept / decline connection requests inline
+- [x] Mark all read, clear all, live refresh on `notification:new`
+- [x] Add `case 'notifications'` to `AppShell.jsx` switch + `SCREEN_LABEL`
+
+## Issue 1 — Calling notifications
+- [x] Write a `notifications` row for missed / declined calls in `server/realtime.js`
+- [x] Render call notifications in the hub with the phone icon
+
+## Ship
+- [x] Reproduce + verify in browser (Playwright) before/after
+- [x] Bump 1.1.25 / versionCode 35 / iOS build 35
+- [x] Rebuild APK + iOS zip, verify bundle hash + markers
+- [ ] Commit, push, poll Render for 1.1.25, deliver

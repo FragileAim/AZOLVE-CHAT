@@ -15,6 +15,7 @@ import Communities from '../pages/Communities.jsx';
 import Profile from '../pages/Profile.jsx';
 import Settings from '../pages/Settings.jsx';
 import Admin from '../pages/Admin.jsx';
+import Notifications from '../pages/Notifications.jsx';
 import CallHost from './CallHost.jsx';
 
 const NAV = [
@@ -41,6 +42,7 @@ const SCREEN_LABEL = {
   profile: 'Profile',
   settings: 'Translation Settings',
   admin: 'Admin',
+  notifications: 'Notifications',
 };
 
 /* The floating pill nav from the design set: Chats · Discover · + · Updates · Profile.
@@ -60,6 +62,7 @@ const MORE = [
   { id: 'ai', label: 'AZOLVE AI', icon: 'sparkles' },
   { id: 'calls', label: 'Calls', icon: 'phone' },
   { id: 'communities', label: 'Communities', icon: 'users' },
+  { id: 'notifications', label: 'Notifications', icon: 'bell' },
   { id: 'settings', label: 'Settings', icon: 'settings' },
 ];
 
@@ -143,6 +146,7 @@ export default function AppShell() {
     case 'communities': content = <Communities />; break;
     case 'profile': content = <Profile />; break;
     case 'settings': content = <Settings />; break;
+    case 'notifications': content = <Notifications />; break;
     case 'admin': content = isAdmin ? <Admin /> : <Home />; break;
     default: content = <Home />;
   }
@@ -181,13 +185,16 @@ export default function AppShell() {
             <span className="rail-ic"><Icon name={theme === 'dark' ? 'sun' : 'moon'} size={20} /></span>
             <span className="rail-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
           </button>
+          <button className={`rail-item ${page === 'notifications' ? 'active' : ''}`} onClick={() => navigate('notifications')} title="Notifications">
+            <span className="rail-ic"><Icon name="bell" size={20} />{notifs > 0 && <i className="rail-badge">{notifs > 9 ? '9+' : notifs}</i>}</span>
+            <span className="rail-label">Alerts</span>
+          </button>
           <button className="rail-item" onClick={() => navigate('settings')} title="Settings">
             <span className="rail-ic"><Icon name="settings" size={20} /></span>
             <span className="rail-label">Settings</span>
           </button>
           <button className="rail-avatar" onClick={() => navigate('profile')} title="Your profile">
             <Avatar user={user} size={36} showStatus online />
-            {notifs > 0 && <i className="rail-dot" />}
           </button>
         </div>
       </aside>

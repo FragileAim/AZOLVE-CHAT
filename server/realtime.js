@@ -1,7 +1,7 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { get, run, all } from './db.js';
-import { now, parseJSON } from './util.js';
+import { now, parseJSON, id } from './util.js';
 import { translateMessage } from './services/translate.js';
 import { translateTranscript } from './services/speech.js';
 import { sendToUser, callPayload } from './services/push.js';
@@ -75,6 +75,21 @@ export function finishCall(callId, state, extra = {}) {
   return payload;
 }
 
+
+/* A missed or declined call should leave a trace the person can find later.
+   The calls table powers the Calls screen, but the bell and the Notifications
+   page read the notifications table, so without this a missed call was
+   invisible outside the Calls tab. Best effort: a notification must never be
+   the reason a call fails to tear down. */
+function addCallNotification(userId, { type, actorId, callId, text }) {
+  if (!userId) return;
+  try {
+    run('INSERT INTO notifications (id, user_id, type, actor_id, entity, entity_id, text, read, created_at) VALUES (?,?,?,?,?,?,?,0,?)',
+      id('n_'), userId, type, actorId || null, 'call', callId || null, text, now());
+    emitToUser(userId, 'notification:new', { type, callId });
+  } catch { /* notifications are best effort */ }
+}
+
 function registerCall({ callId, callerId, calleeId, type, conversationId }) {
   const call = { callId, callerId, calleeId, type, conversationId, state: 'ringing', startedAt: Date.now(), answeredAt: null };
   calls.set(callId, call);
@@ -86,6 +101,11 @@ function registerCall({ callId, callerId, calleeId, type, conversationId }) {
     finishCall(callId, 'missed', { reason: 'no-answer' });
     emitToUser(c.callerId, 'call:missed', { callId, reason: 'no-answer' });
     emitToUser(c.calleeId, 'call:missed', { callId, reason: 'no-answer' });
+    const callerName = get('SELECT display_name FROM users WHERE id = ?', c.callerId)?.display_name || 'Someone';
+    addCallNotification(c.calleeId, {
+      type: 'call_missed', actorId: c.callerId, callId,
+      text: `Missed ${c.type === 'video' ? 'video ' : ''}call from ${callerName}`,
+    });
   }, RING_TIMEOUT);
   if (call.timer.unref) call.timer.unref();
   return call;
@@ -335,6 +355,10 @@ export function initRealtime(httpServer) {
       const byName = get('SELECT display_name FROM users WHERE id = ?', uid)?.display_name || null;
       finishCall(callId, 'declined', { endedBy: uid, reason: 'declined' });
       emitToUser(to, 'call:declined', { callId, by: uid, byName, reason: 'declined' });
+      addCallNotification(to, {
+        type: 'call_declined', actorId: uid, callId,
+        text: `${byName || 'They'} declined your call`,
+      });
       /* The caller may have closed the tab already; nothing else records this. */
       if (!call) {
         try {
@@ -440,6 +464,13 @@ export function initRealtime(httpServer) {
             const peer = call.callerId === uid ? call.calleeId : call.callerId;
             const state = call.state === 'ringing' ? 'missed' : 'completed';
             const payload = finishCall(call.callId, state, { reason: 'peer-offline', endedBy: uid });
+            if (state === 'missed') {
+              const who = get('SELECT display_name FROM users WHERE id = ?', uid)?.display_name || 'Someone';
+              addCallNotification(peer, {
+                type: 'call_missed', actorId: uid, callId: call.callId,
+                text: `Missed call from ${who}`,
+              });
+            }
             emitToUser(peer, state === 'missed' ? 'call:missed' : 'call:ended', {
               callId: call.callId,
               reason: 'peer-offline',

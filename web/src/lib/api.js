@@ -263,6 +263,7 @@ export const API = {
   suggestions: () => api('/users/suggestions'),
   notifications: () => api('/ai/notifications'),
   readNotifications: () => api('/ai/notifications/read', { method: 'POST' }),
+  clearNotifications: () => api('/ai/notifications', { method: 'DELETE' }),
   communities: (q = '') => api(`/communities${q}`),
   community: (id) => api(`/communities/${id}`),
   joinCommunity: (id, anonymous) => api(`/communities/${id}/join`, { method: 'POST', body: { anonymous } }),
