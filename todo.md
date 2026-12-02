@@ -409,3 +409,17 @@ All three were reproduced with Playwright at 390x844 **before** any code changed
 - [x] Bump 1.1.25 / versionCode 35 / iOS build 35
 - [x] Rebuild APK + iOS zip, verify bundle hash + markers
 - [x] Commit, push, poll Render for 1.1.25, deliver
+
+## v1.1.26 — Request 13: ring a closed/backgrounded app
+
+- [x] Reproduce the push failure against the real FCM API with the live service account
+- [x] Root cause: `android.ttl` was the number `45000`; FCM v1 requires a Duration string. Every call push was rejected with INVALID_ARGUMENT before reaching any device
+- [x] Stop deleting device tokens on generic INVALID_ARGUMENT (only UNREGISTERED / 404 / "not a valid registration token")
+- [x] Log the real FCM rejection reason so this is never diagnosed blind again
+- [x] Carry title/body inside the call data map so the ring screen names the caller
+- [x] Add APNs priority 10 / content-available for iOS data-only calls
+- [x] Do not finish a call when push reports zero sends — ring out and record a missed call
+- [x] Do not cache a failed firebase-config fetch for the whole session
+- [x] Verify locally: offline peer -> call:ringing only, no call:unavailable, token retained
+- [x] Bump 1.1.26 / versionCode 36 / iOS build 36; rebuild APK + iOS zip
+- [x] Commit, push, Render live on 1.1.26, live bundle == APK bundle
