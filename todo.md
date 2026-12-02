@@ -408,4 +408,4 @@ All three were reproduced with Playwright at 390x844 **before** any code changed
 - [x] Reproduce + verify in browser (Playwright) before/after
 - [x] Bump 1.1.25 / versionCode 35 / iOS build 35
 - [x] Rebuild APK + iOS zip, verify bundle hash + markers
-- [ ] Commit, push, poll Render for 1.1.25, deliver
+- [x] Commit, push, poll Render for 1.1.25, deliver

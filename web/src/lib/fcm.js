@@ -46,11 +46,14 @@ async function serverConfig() {
   if (cachedConfig !== null) return cachedConfig;
   try {
     const d = await api('/push/firebase-config');
+    /* Only cache a real answer. A failed fetch used to be cached as `false`
+       for the life of the page, so one cold start on a sleeping server meant
+       this session never registered for push — and therefore never rang. */
     cachedConfig = d?.ready ? d : false;
+    return cachedConfig;
   } catch {
-    cachedConfig = false;
+    return false;
   }
-  return cachedConfig;
 }
 
 /* ------------------------------ native path ------------------------------ */

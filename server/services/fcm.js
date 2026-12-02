@@ -157,7 +157,16 @@ export async function sendToUserFcm(userId, { title, body, data = {} } = {}) {
         priority: 'HIGH',
         ...(isCall
           ? {
-              ttl: 45000,
+              /* `ttl` is a protobuf Duration, so it must be a string with a
+                 unit suffix. It used to be the number 45000, which FCM
+                 rejected with
+                   Invalid value at 'message.android.ttl'
+                   (type.googleapis.com/google.protobuf.Duration)
+                 on EVERY call push. That single wrong type is why a closed app
+                 never rang: the request failed before it ever reached the
+                 device, sendToUser() reported zero sends, and the invite was
+                 torn down as "peer-offline". */
+              ttl: '45s',
               /* Deliver even if the phone rebooted and has not been unlocked
                  yet. Without this a call placed after a restart is dropped by
                  the system before the app's storage is readable. */
@@ -171,6 +180,22 @@ export async function sendToUserFcm(userId, { title, body, data = {} } = {}) {
               },
             }),
       },
+      /* iOS: a data-only message is only delivered when APNs is told it is
+         time-critical and background-capable. Without this block FCM sends
+         default headers, iOS deprioritises the push, and a call to a closed
+         iPhone is silently dropped. */
+      ...(isCall
+        ? {
+            apns: {
+              headers: {
+                'apns-priority': '10',
+                'apns-push-type': 'background',
+                'apns-expiration': String(Math.floor(Date.now() / 1000) + 45),
+              },
+              payload: { aps: { 'content-available': 1 } },
+            },
+          }
+        : {}),
     };
     const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
       method: 'POST',
@@ -183,12 +208,25 @@ export async function sendToUserFcm(userId, { title, body, data = {} } = {}) {
     }
     const e = await r.json().catch(() => ({}));
     const status = e?.error?.status || `HTTP ${r.status}`;
-    /* UNREGISTERED / INVALID_ARGUMENT means the token is dead — drop it rather
-       than retrying forever. Anything else is transient. */
-    if (status === 'UNREGISTERED' || status === 'INVALID_ARGUMENT' || r.status === 404) {
+    const detail = String(e?.error?.message || '');
+    /* Only a token that Firebase says is gone should be dropped.
+       This used to also delete on any INVALID_ARGUMENT, which meant a single
+       malformed payload (the numeric ttl above) wiped every device token for
+       the user: one bad call attempt and the phone could never be rung again
+       until the app was reopened and re-registered. A payload problem is our
+       bug, not the device's, so it must never cost a token. */
+    const tokenGone = status === 'UNREGISTERED'
+      || r.status === 404
+      || /not a valid FCM registration token|registration token is not valid|Requested entity was not found/i.test(detail);
+    if (tokenGone) {
       removeDeviceToken(token);
+      lastError = `token removed: ${status}`;
     } else {
       run('UPDATE device_tokens SET fails = fails + 1 WHERE token = ?', token);
+      lastError = `${status}: ${detail || 'send failed'}`;
+      /* Loud on purpose: a payload rejection is invisible from the phone and
+         is the exact failure that went undiagnosed for three releases. */
+      console.warn(`[fcm] send failed for user ${userId} (${status}): ${detail || 'no detail'}`);
     }
     throw new Error(status);
   }));

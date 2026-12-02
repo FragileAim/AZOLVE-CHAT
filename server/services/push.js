@@ -151,6 +151,15 @@ export async function sendToUser(userId, payload) {
     ? (p.type === 'video' ? 'Tap Accept to join the video call' : 'Tap Accept to answer')
     : (p.body || '');
 
+  /* A call is data-only, so the native shell has no `notification` block to
+     read a title from. Without these two keys AzolveMessagingService fell back
+     to "AZOLVE CHAT" with an empty body, and the ring screen announced nobody.
+     The text has to travel inside the data map. */
+  if (isCall) {
+    flat.title = title;
+    flat.body = body;
+  }
+
   try {
     const { sendToUserFcm } = await import('./fcm.js');
     sent += await sendToUserFcm(userId, { title, body, data: flat });

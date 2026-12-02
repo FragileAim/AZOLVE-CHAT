@@ -321,18 +321,20 @@ export function initRealtime(httpServer) {
       sendToUser(to, callPayload({ callId, from, type, conversationId, toUserId: to }))
         .then((sent) => {
           if (sent > 0 || online) return;
-          /* Nothing was delivered: no registered device, or every endpoint is
-             dead. Say so instead of letting the caller listen to a ring that
-             nobody can hear. */
-          finishCall(callId, 'missed', { reason: 'peer-offline' });
-          emitToUser(uid, 'call:unavailable', {
-            callId, to,
-            peer: { id: to, displayName: get('SELECT display_name FROM users WHERE id = ?', to)?.display_name },
-          });
+          /* Nothing was delivered. This used to finish the call immediately as
+             "peer-offline" and tell the caller it was unavailable, which is
+             wrong twice over: a push that fails for a transient reason (an
+             expired OAuth token, an FCM hiccup, a device in Doze) is not proof
+             that nobody is there, and the instant teardown left the callee with
+             no record of the call at all.
+             So the call keeps ringing for the full window. If it is genuinely
+             unanswered, registerCall's timer records a missed call for both
+             sides, and the callee finds it the moment they open the app. */
+          console.warn(`[call] ${callId}: no device reached for ${to} (offline, no token, or push rejected); ringing out`);
         })
-        .catch(() => {
-          finishCall(callId, 'missed', { reason: 'peer-offline' });
-          emitToUser(uid, 'call:unavailable', { callId, to, peer: { id: to, displayName: get('SELECT display_name FROM users WHERE id = ?', to)?.display_name } });
+        .catch((e) => {
+          /* A push failure must never end a call. */
+          console.warn(`[call] ${callId}: push error for ${to}: ${e?.message || e}`);
         });
     });
 
