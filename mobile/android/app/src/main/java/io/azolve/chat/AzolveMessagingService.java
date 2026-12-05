@@ -52,8 +52,21 @@ public class AzolveMessagingService extends FirebaseMessagingService {
     public static final String ACTION_DECLINE = "io.azolve.chat.DECLINE_CALL";
     public static final String ACTION_ACCEPT = "io.azolve.chat.ACCEPT_CALL";
 
-    /** How long the page gets to ring itself before the OS takes over. */
-    private static final long FOREGROUND_GRACE_MS = 1500;
+    /**
+     * How long the page gets to answer "yes, I claimed this call" before the OS
+     * takes over.
+     *
+     * This used to be a flat 1.5 s fallback that fired whether or not the page
+     * had claimed the call, so a foreground app drew its own call screen and
+     * then a system notification appeared on top of it a second and a half
+     * later. The fallback now only runs if the page never answered at all.
+     */
+    private static final long FOREGROUND_GRACE_MS = 3000;
+
+    /** Group key so every message notification stacks under one heading. */
+    private static final String GROUP_MESSAGES = "io.azolve.chat.MESSAGES";
+    /** Stable id for the group summary row. */
+    private static final int SUMMARY_ID = 0x4D5347;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -108,13 +121,50 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         /* The WebView may not be alive yet, so hand the token to the bridge and
            let it deliver whenever the page next asks. */
         PushBridge.setToken(token);
+        /* Firebase rotates a token on its own schedule — app updated, data
+           cleared, install restored on a new device. Previously the new token
+           sat in SharedPreferences until the app was next opened, so a phone
+           that had been closed for a while received no notifications and no
+           calls. Push it to the server now, using the stored session. */
+        final Context ctx = getApplicationContext();
+        final String session = PushBridge.sessionToken(ctx);
+        if (session == null || session.isEmpty()) return;
+        new Thread(() -> registerToken(ctx, token, session)).start();
+    }
+
+    /** POST /api/push/fcm/register with the stored session. Best effort. */
+    private static void registerToken(Context ctx, String token, String session) {
+        String base = BuildConfig.APP_URL;
+        if (base == null || base.isEmpty()) return;
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        java.net.HttpURLConnection c = null;
+        try {
+            java.net.URL url = new java.net.URL(base + "/api/push/fcm/register");
+            c = (java.net.HttpURLConnection) url.openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Authorization", "Bearer " + session);
+            String body = "{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"")
+                    + "\",\"platform\":\"android\"}";
+            java.io.OutputStream os = c.getOutputStream();
+            os.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            os.close();
+            int code = c.getResponseCode();
+            android.util.Log.i("AzolvePush", "token re-registered: HTTP " + code);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolvePush", "token re-register failed: " + t.getMessage());
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
     }
 
     @Override
     public void onMessageReceived(RemoteMessage msg) {
         Map<String, String> data = msg.getData();
         String kind = data.get("kind");
-        boolean isCall = "call".equals(kind) || "incoming_call".equals(kind);
 
         String title = data.get("title");
         String body = data.get("body");
@@ -129,39 +179,79 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         final String type = data.get("type");
         final String fromName = data.get("fromName");
         final String declineToken = data.get("declineToken");
+        final String conversationId = data.get("conversationId");
+
+        /* ------------------------------------------------------------------
+           A call that has already finished.
+           The server pushes one of these when the caller hangs up, when the
+           call is answered on another device, or when it rings out. Without
+           it the ringing notification and the full-screen ring screen stayed
+           up for the full 45 second window even though nobody was calling any
+           more.
+        ------------------------------------------------------------------ */
+        boolean callOver = "call_ended".equals(kind) || "call_cancelled".equals(kind)
+                || "call_missed".equals(kind) || "call_declined".equals(kind);
+        if (callOver) {
+            if (callId != null) {
+                try {
+                    NotificationManager nm = getSystemService(NotificationManager.class);
+                    if (nm != null) nm.cancel(callNotificationId(callId));
+                } catch (Throwable ignored) { }
+                IncomingCallActivity.finishIfShowing(callId);
+            }
+            /* A missed or declined call still deserves a quiet trace, but it
+               must replace the ringing entry rather than appear as an ordinary
+               chat message. Same id, no full-screen intent, not ongoing. */
+            if (("call_missed".equals(kind) || "call_declined".equals(kind)) && callId != null) {
+                showStatus(this, fTitle, fBody, callId, conversationId);
+            }
+            return;
+        }
+
+        boolean isCall = "call".equals(kind) || "incoming_call".equals(kind);
 
         if (!isCall) {
             show(this, fTitle, fBody, CHANNEL_MESSAGES, callId, false,
-                    fromId, type, fromName, declineToken);
+                    fromId, type, fromName, declineToken, conversationId);
             return;
         }
 
         /* The app is open and the page is running, so let the page ring. That is
            the same stage the socket would have opened, and it avoids a native
-           ring screen on top of a call the user is already looking at. If the
-           page does not claim the call within the grace period (frozen JS, a
-           crashed bundle, a signed-out session) the OS takes over. A call must
-           never be lost because the WebView was asleep. */
+           ring screen on top of a call the user is already looking at. The
+           decision is made by the page's own answer, not by a timer: the old
+           fixed 1.5 s fallback fired before the async evaluateJavascript result
+           came back, which is why a foreground app got both screens. */
         MainActivity act = MainActivity.current;
         if (act != null && MainActivity.isForeground) {
-            final boolean[] claimed = {false};
-            act.evalJsWithResult(nativeCallJs(callId, fromId, fromName, type, declineToken),
-                    value -> claimed[0] = "true".equals(value));
+            final boolean[] answered = {false};
+            act.evalJsWithResult(nativeCallJs(callId, fromId, fromName, type, declineToken, conversationId),
+                    value -> {
+                        answered[0] = true;
+                        /* "true" means the page mounted its own call stage. */
+                        if (!"true".equals(value)) {
+                            show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS, callId, true,
+                                    fromId, type, fromName, declineToken, conversationId);
+                        }
+                    });
             handler.postDelayed(() -> {
-                if (claimed[0]) return;
+                if (answered[0]) return;
+                /* The WebView never answered: frozen JS, a crashed bundle, a
+                   signed-out session. A call must never be lost because the
+                   page was asleep, so the OS takes over. */
                 show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS, callId, true,
-                        fromId, type, fromName, declineToken);
+                        fromId, type, fromName, declineToken, conversationId);
             }, FOREGROUND_GRACE_MS);
             return;
         }
 
         show(this, fTitle, fBody, CHANNEL_CALLS, callId, true,
-                fromId, type, fromName, declineToken);
+                fromId, type, fromName, declineToken, conversationId);
     }
 
     /** The snippet the page evaluates to claim a call pushed while it is open. */
     private static String nativeCallJs(String callId, String fromId, String fromName,
-                                       String type, String declineToken) {
+                                       String type, String declineToken, String conversationId) {
         StringBuilder sb = new StringBuilder("(function(){try{");
         sb.append("var h=window.__azolveNativeCall;");
         sb.append("if(typeof h!=='function')return false;");
@@ -170,6 +260,7 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 .append(",fromName:").append(quote(fromName))
                 .append(",type:").append(quote(type))
                 .append(",declineToken:").append(quote(declineToken))
+                .append(",conversationId:").append(quote(conversationId))
                 .append("});return true;}catch(e){return false;}})()");
         return sb.toString();
     }
@@ -181,7 +272,7 @@ public class AzolveMessagingService extends FirebaseMessagingService {
     /** Draws the notification. Also used by MainActivity for a cold-start push. */
     static void show(Context ctx, String title, String body, String channel,
                      String callId, boolean isCall) {
-        show(ctx, title, body, channel, callId, isCall, null, null, null, null);
+        show(ctx, title, body, channel, callId, isCall, null, null, null, null, null);
     }
 
     /**
@@ -192,11 +283,14 @@ public class AzolveMessagingService extends FirebaseMessagingService {
      * Without them the app can open on a call notification but cannot join the
      * call — CallHost requires a peer id to mount the stage, so it silently did
      * nothing and the user saw a black screen.
+     *
+     * `conversationId` is the same idea for ordinary messages: tapping a message
+     * notification has to open that thread, not the home screen.
      */
     static void show(Context ctx, String title, String body, String channel,
                      String callId, boolean isCall,
                      String fromId, String callType, String fromName,
-                     String declineToken) {
+                     String declineToken, String conversationId) {
         ensureChannels(ctx);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
@@ -204,17 +298,24 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
 
-        /* Tapping the body joins the call. */
+        int reqCode = (callId != null && isCall)
+                ? callId.hashCode()
+                : (int) (System.currentTimeMillis() & 0x7fffffff);
+
+        /* Tapping the body joins the call, or opens the conversation. */
         Intent open = new Intent(ctx, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (callId != null) open.putExtra("callId", callId);
+        if (conversationId != null && conversationId.length() > 0) {
+            open.putExtra("conversationId", conversationId);
+        }
         if (isCall) {
             open.putExtra("openCall", true);
             if (fromId != null) open.putExtra("fromId", fromId);
             if (callType != null) open.putExtra("type", callType);
             if (fromName != null) open.putExtra("fromName", fromName);
         }
-        PendingIntent pi = PendingIntent.getActivity(ctx, (int) System.currentTimeMillis(), open, flags);
+        PendingIntent pi = PendingIntent.getActivity(ctx, reqCode, open, flags);
 
         /* The full-screen intent must NOT be the WebView. See
            IncomingCallActivity: a full-screen intent aimed at MainActivity is
@@ -229,7 +330,7 @@ public class AzolveMessagingService extends FirebaseMessagingService {
             if (callType != null) ring.putExtra(IncomingCallActivity.EXTRA_TYPE, callType);
             if (fromName != null) ring.putExtra(IncomingCallActivity.EXTRA_FROM_NAME, fromName);
             if (declineToken != null) ring.putExtra(IncomingCallActivity.EXTRA_DECLINE_TOKEN, declineToken);
-            fullScreen = PendingIntent.getActivity(ctx, (int) (System.currentTimeMillis() + 1), ring, flags);
+            fullScreen = PendingIntent.getActivity(ctx, reqCode + 1, ring, flags);
         }
 
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -238,10 +339,19 @@ public class AzolveMessagingService extends FirebaseMessagingService {
 
         b.setContentTitle(title)
                 .setContentText(body)
-                .setSmallIcon(android.R.drawable.sym_action_call)
+                /* The product mark, not android.R.drawable.sym_action_call.
+                   The system drawable was the generic handset every app gets,
+                   which is the "generic Android icon" report. */
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(0xFF2B50FF)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
+
+        if (body != null && body.length() > 40
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            b.setStyle(new Notification.BigTextStyle().bigText(body));
+        }
 
         if (isCall) {
             b.setCategory(Notification.CATEGORY_CALL);
@@ -270,36 +380,109 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 if (fromId != null) accept.putExtra("fromId", fromId);
                 if (callType != null) accept.putExtra("type", callType);
                 if (fromName != null) accept.putExtra("fromName", fromName);
+                if (conversationId != null && conversationId.length() > 0) {
+                    accept.putExtra("conversationId", conversationId);
+                }
                 PendingIntent acceptPi = PendingIntent.getActivity(
-                        ctx, callId.hashCode(), accept, flags);
+                        ctx, reqCode + 2, accept, flags);
                 b.addAction(new Notification.Action.Builder(
                         android.R.drawable.sym_action_call, "Accept", acceptPi).build());
 
-                if (declineToken != null && declineToken.length() > 0) {
-                    Intent decline = new Intent(ctx, CallActionReceiver.class);
-                    decline.setAction(ACTION_DECLINE);
-                    decline.putExtra("callId", callId);
-                    decline.putExtra("declineToken", declineToken);
-                    PendingIntent declinePi = PendingIntent.getBroadcast(
-                            ctx, callId.hashCode() + 7, decline, flags);
-                    b.addAction(new Notification.Action.Builder(
-                            android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi).build());
-                }
+                /* Decline is always offered. When the payload carries no token
+                   the receiver falls back to the callId plus this device's FCM
+                   token, so the caller still stops ringing. */
+                Intent decline = new Intent(ctx, CallActionReceiver.class);
+                decline.setAction(ACTION_DECLINE);
+                decline.putExtra("callId", callId);
+                if (declineToken != null) decline.putExtra("declineToken", declineToken);
+                PendingIntent declinePi = PendingIntent.getBroadcast(
+                        ctx, reqCode + 3, decline, flags);
+                b.addAction(new Notification.Action.Builder(
+                        android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi).build());
             }
         } else {
             b.setCategory(Notification.CATEGORY_MESSAGE);
+            /* Every message stacks under one heading instead of filling the
+               shade with a separate row per message. */
+            b.setGroup(GROUP_MESSAGES);
         }
 
         /* A call notification gets a stable id derived from the callId so that
            IncomingCallActivity can dismiss it the moment the user accepts or
            declines on the native ring screen. Anything else keeps a unique id
            so two messages never overwrite each other. */
-        int id = (isCall && callId != null) ? callId.hashCode() : (int) System.currentTimeMillis();
+        int id = (isCall && callId != null) ? callId.hashCode() : reqCode;
         try {
             nm.notify(id, b.build());
+            if (!isCall) postGroupSummary(ctx, nm, flags);
         } catch (Throwable t) {
             android.util.Log.w("AzolvePush", "could not post notification: " + t.getMessage());
         }
+    }
+
+    /** The single "AZOLVE CHAT" row that all message notifications collapse into. */
+    private static void postGroupSummary(Context ctx, NotificationManager nm, int flags) {
+        try {
+            Intent open = new Intent(ctx, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(ctx, SUMMARY_ID, open, flags);
+            Notification.Builder sb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(ctx, CHANNEL_MESSAGES)
+                    : new Notification.Builder(ctx);
+            sb.setContentTitle("AZOLVE CHAT")
+                    .setContentText("New messages")
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setColor(0xFF2B50FF)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setGroup(GROUP_MESSAGES)
+                    .setGroupSummary(true)
+                    .setCategory(Notification.CATEGORY_MESSAGE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                /* Only the children should buzz; the summary stays silent. */
+                sb.setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN);
+            }
+            nm.notify(SUMMARY_ID, sb.build());
+        } catch (Throwable ignored) { }
+    }
+
+    /**
+     * A finished call: "Missed call from X", "X declined your call".
+     *
+     * It reuses the ringing notification's id on purpose, so it replaces the
+     * ringing entry instead of leaving a stuck one behind or showing up as an
+     * ordinary chat message.
+     */
+    static void showStatus(Context ctx, String title, String body, String callId, String conversationId) {
+        ensureChannels(ctx);
+        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+        if (nm == null) return;
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+
+        Intent open = new Intent(ctx, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (conversationId != null && conversationId.length() > 0) {
+            open.putExtra("conversationId", conversationId);
+        }
+        PendingIntent pi = PendingIntent.getActivity(ctx, callId.hashCode() + 11, open, flags);
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(ctx, CHANNEL_MESSAGES)
+                : new Notification.Builder(ctx);
+        b.setContentTitle(title == null || title.length() == 0 ? "Missed call" : title)
+                .setContentText(body == null ? "" : body)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setColor(0xFF2B50FF)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .setCategory(Notification.CATEGORY_MISSED_CALL)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setGroup(GROUP_MESSAGES);
+        try {
+            nm.notify(callNotificationId(callId), b.build());
+        } catch (Throwable ignored) { }
     }
 
     /** Notification id for a call, shared with IncomingCallActivity. */

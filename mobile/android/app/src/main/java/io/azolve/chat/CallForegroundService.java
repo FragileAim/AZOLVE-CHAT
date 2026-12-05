@@ -32,6 +32,8 @@ public class CallForegroundService extends Service {
     public static final String ACTION_STOP = "io.azolve.chat.CALL_STOP";
     public static final String EXTRA_VIDEO = "video";
     public static final String EXTRA_PEER = "peer";
+    public static final String EXTRA_MIC = "mic";
+    public static final String EXTRA_CAM = "cam";
 
     private static final String CHANNEL = "azolve_call_ongoing";
     private static final int NOTIFICATION_ID = 0x0C411;
@@ -40,10 +42,23 @@ public class CallForegroundService extends Service {
     public static volatile boolean running;
 
     public static void start(Context ctx, boolean video, String peer) {
+        start(ctx, video, peer, true, video);
+    }
+
+    /**
+     * Issue 9: Android 14 refuses startForeground() with the microphone or
+     * camera type when the matching runtime permission is not granted, and it
+     * does so by throwing SecurityException. Claiming a type we are not allowed
+     * to use therefore crashes the app at the exact moment a call starts.
+     * MainActivity passes in what is actually granted.
+     */
+    public static void start(Context ctx, boolean video, String peer, boolean mic, boolean cam) {
         try {
             Intent i = new Intent(ctx, CallForegroundService.class);
             i.setAction(ACTION_START);
             i.putExtra(EXTRA_VIDEO, video);
+            i.putExtra(EXTRA_MIC, mic);
+            i.putExtra(EXTRA_CAM, cam);
             i.putExtra(EXTRA_PEER, peer == null ? "" : peer);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
             else ctx.startService(i);
@@ -73,6 +88,8 @@ public class CallForegroundService extends Service {
         }
 
         boolean video = intent != null && intent.getBooleanExtra(EXTRA_VIDEO, false);
+        boolean mic = intent == null || intent.getBooleanExtra(EXTRA_MIC, true);
+        boolean cam = intent != null && intent.getBooleanExtra(EXTRA_CAM, video);
         String peer = intent == null ? "" : intent.getStringExtra(EXTRA_PEER);
         running = true;
 
@@ -81,9 +98,16 @@ public class CallForegroundService extends Service {
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
-                if (video) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-                startForeground(NOTIFICATION_ID, n, types);
+                int types = 0;
+                if (mic) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+                if (cam) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                if (types == 0) {
+                    /* Nothing to claim: run as a plain foreground service so the
+                       process still survives being backgrounded. */
+                    startForeground(NOTIFICATION_ID, n);
+                } else {
+                    startForeground(NOTIFICATION_ID, n, types);
+                }
             } else {
                 startForeground(NOTIFICATION_ID, n);
             }
@@ -133,7 +157,7 @@ public class CallForegroundService extends Service {
                 : new Notification.Builder(this);
         b.setContentTitle(title)
                 .setContentText("Tap to return to the call")
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

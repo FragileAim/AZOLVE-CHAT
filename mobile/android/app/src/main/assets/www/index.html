@@ -53,8 +53,8 @@
     <link rel="apple-touch-startup-image" href="./ios/splash-750x1334.png" media="(device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2)" />
     <link rel="apple-touch-startup-image" href="./ios/splash-640x1136.png" media="(device-width: 320px) and (device-height: 568px) and (-webkit-device-pixel-ratio: 2)" />
     <style>#ninja-badge,.ninja-badge{visibility:hidden!important;opacity:0!important;pointer-events:none!important;display:none!important}html,body{background:#07070c;margin:0}#preboot{color:#ededf5;z-index:9999;background:#07070c;flex-direction:column;justify-content:center;align-items:center;font-family:Plus Jakarta Sans,system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Noto Sans,Ubuntu,Cantarell,Helvetica Neue,sans-serif;display:flex;position:fixed;top:0;bottom:0;left:0;right:0}#preboot .word{letter-spacing:.22em;color:#fff;font-size:34px;font-weight:800}#preboot .sub{letter-spacing:.52em;color:#18e0c8;margin-top:6px;font-size:13px;font-weight:800}#preboot .tag{color:#8a8aa0;margin-top:18px;font-size:12px}#preboot .bar{background:#ffffff1a;border-radius:99px;width:120px;height:2px;margin-top:26px;overflow:hidden}#preboot .bar i{background:linear-gradient(90deg,#6d5ef8,#18e0c8);border-radius:99px;width:40%;height:100%;animation:1.15s ease-in-out infinite prebootSlide;display:block}@keyframes prebootSlide{0%{transform:translate(-100%)}to{transform:translate(320%)}}</style>
-  <script type="module" crossorigin src="./assets/index-CB1Khm49.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-BtM3_1Jq.css">
+  <script type="module" crossorigin src="./assets/index-CW8Vq6UR.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-UdZo-D_F.css">
 </head>
   <body>
     <div id="root">
@@ -65,5 +65,50 @@
         <div class="bar"><i></i></div>
       </div>
     </div>
+    <!-- Issue 22: a bundle that fails to load used to leave the loading bar
+         running forever with no way out. If React has not replaced the preboot
+         screen after 12 seconds, or the module itself errors, show a real card
+         with a working Retry button instead of a dead progress line. -->
+    <div id="bootfail" hidden>
+      <div class="bf-card">
+        <div class="bf-word">AZOLVE</div>
+        <div class="bf-title">The app could not finish loading</div>
+        <div class="bf-text" id="bootfail-text">Check your connection and try again.</div>
+        <button type="button" id="bootfail-retry">Try again</button>
+      </div>
+    </div>
+    <style>#bootfail{z-index:10000;background:#07070c;justify-content:center;align-items:center;padding:24px;font-family:Plus Jakarta Sans,system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Noto Sans,Ubuntu,Cantarell,Helvetica Neue,sans-serif;display:flex;position:fixed;top:0;bottom:0;left:0;right:0}#bootfail[hidden]{display:none}#bootfail .bf-card{text-align:center;max-width:340px}#bootfail .bf-word{letter-spacing:.22em;color:#fff;font-size:26px;font-weight:800}#bootfail .bf-title{color:#ededf5;margin-top:18px;font-size:17px;font-weight:700}#bootfail .bf-text{color:#8a8aa0;margin-top:10px;font-size:14px;line-height:1.5}#bootfail button{color:#fff;cursor:pointer;background:#6d5ef8;border:0;border-radius:12px;width:170px;height:46px;margin-top:22px;font-size:15px;font-weight:700}</style>
+    <script>
+      (function () {
+        var shown = false;
+        function fail(msg) {
+          if (shown) return;
+          shown = true;
+          var box = document.getElementById('bootfail');
+          if (!box) return;
+          if (msg) document.getElementById('bootfail-text').textContent = msg;
+          box.hidden = false;
+          var pre = document.getElementById('preboot');
+          if (pre) pre.style.display = 'none';
+        }
+        window.__azolveBootFail = fail;
+        var btn = document.getElementById('bootfail-retry');
+        if (btn) btn.addEventListener('click', function () {
+          var u = location.href.split('#')[0];
+          var sep = u.indexOf('?') === -1 ? '?' : '&';
+          location.replace(u + sep + 'r=' + Date.now() + (location.hash || ''));
+        });
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (!root) return fail();
+          /* React replaces the preboot markup when it mounts. */
+          if (document.getElementById('preboot')) fail();
+        }, 12000);
+        window.addEventListener('error', function (e) {
+          var t = e && e.target;
+          if (t && t.tagName === 'SCRIPT') fail('The app files could not be downloaded.');
+        }, true);
+      })();
+    </script>
   </body>
 </html>

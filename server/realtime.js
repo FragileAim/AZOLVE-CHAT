@@ -72,8 +72,65 @@ export function finishCall(callId, state, extra = {}) {
     run('UPDATE calls SET status = ?, ended_at = ?, duration = ?, ended_by = ?, ended_reason = ?, answered_at = ? WHERE id = ?',
       state, now(), duration, endedBy, reason, call.answeredAt || null, callId);
   } catch { /* call row may not exist yet — signalling still works */ }
+
+  try { pushCallOver(call, state, { ...extra, endedByName: byName }); }
+  catch { /* a push must never break teardown */ }
+
   return payload;
 }
+
+/* ---------------------------------------------------------------------------
+   Issue 4 / 5: telling the callee's phone that the call is over.
+
+   The full-screen call screen and its notification used to live entirely on
+   the phone: if the caller hung up, or the call was answered on another
+   device, the callee's screen sat there ringing for the full 45 second
+   timeout, and the notification stayed in the tray until it was swiped away.
+   Every terminal state now pushes a data-only control message so the phone can
+   clear both immediately, and a missed call replaces the ringing notification
+   instead of arriving as a second, ordinary message notification.
+   --------------------------------------------------------------------------- */
+function pushCallOver(call, state, extra = {}) {
+  const kind = state === 'missed' ? 'call_missed'
+    : state === 'declined' ? 'call_declined'
+    : 'call_ended';
+  const label = call.type === 'video' ? 'Video call' : 'Call';
+  const title = state === 'missed' ? `Missed ${label.toLowerCase()}`
+    : state === 'declined' ? `${label} declined`
+    : `${label} ended`;
+  const body = state === 'missed'
+    ? 'Tap to call back'
+    : (extra.endedByName ? `Ended by ${extra.endedByName}` : 'The call has ended');
+
+  const data = {
+    kind,
+    callId: call.callId,
+    conversationId: call.conversationId || '',
+    type: call.type || 'audio',
+    title,
+    body,
+  };
+
+  /* Best effort: a push failure must never stop the call from tearing down. */
+  for (const uid of [call.calleeId, call.callerId]) {
+    if (!uid) continue;
+    sendToUser(uid, data).catch(() => {});
+  }
+}
+
+/** The live state of a call, for the native call screen's poll. */
+export function callState(callId) {
+  const c = calls.get(callId);
+  if (c) return c.state || 'ringing';
+  try {
+    const row = get('SELECT status FROM calls WHERE id = ?', callId);
+    if (row && row.status) return row.status;
+  } catch { /* no row yet */ }
+  return 'ended';
+}
+
+/** The in-memory call, so an unauthenticated decline can be checked. */
+export function getCall(callId) { return calls.get(callId) || null; }
 
 
 /* A missed or declined call should leave a trace the person can find later.

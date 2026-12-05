@@ -3115,3 +3115,18 @@ html[data-theme='dark'] .ux-notif-ic.grey { background: rgba(255, 255, 255, .08)
   border-radius: 999px;
   background: var(--ux-blue);
 }
+
+/* The attachment and shared-location cards are <button>s now so that tapping
+   them downloads / opens Maps instead of navigating the WebView away from the
+   conversation. Strip the browser button chrome so they still look like cards. */
+button.file-card, button.loc-card {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  width: 100%;
+  -webkit-appearance: none;
+  appearance: none;
+}
+button.file-card:active, button.loc-card:active { opacity: .82; }

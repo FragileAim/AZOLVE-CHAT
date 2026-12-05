@@ -4,7 +4,7 @@ import { err } from '../util.js';
 import { vapidKeys, saveSubscription, removeSubscription, sendToUser, readDeclineToken, pushReady } from '../services/push.js';
 import { saveDeviceToken, removeDeviceToken, deviceTokenCount, fcmStatus, fcmConfigured } from '../services/fcm.js';
 import { get } from '../db.js';
-import { finishCall, emitToUser } from '../realtime.js';
+import { finishCall, emitToUser, callState, getCall } from '../realtime.js';
 
 const r = express.Router();
 
@@ -88,20 +88,52 @@ r.post('/test', requireAuth, async (req, res) => {
   res.json({ ok: sent > 0, sent });
 });
 
-/* Called by the service worker when someone taps Decline on the notification
-   without opening the app. Authenticated by the short-lived token in the
-   payload, not by a session. */
+/* Issue 4: the native call screen polls this to find out whether the call is
+   still ringing. If the caller hung up, or the call was answered somewhere
+   else, the screen closes itself instead of ringing for the full timeout. */
+r.get('/call-state', (req, res) => {
+  const callId = String(req.query.callId || '');
+  if (!callId) return err(res, 400, 'callId is required');
+  res.json({ callId, state: callState(callId) });
+});
+
+/* Called by the service worker or the native shell when someone taps Decline
+   on the notification without opening the app.
+
+   Authenticated either by the short-lived token in the payload (web), or by
+   the callee's own FCM device token (native). The device-token route exists
+   because a call can arrive without a decline token — an older server, or a
+   push built by an older app — and "Decline" that only dismisses the local
+   notification leaves the caller ringing for the full 45 seconds. */
 r.post('/decline', (req, res) => {
-  const { token } = req.body || {};
-  const p = readDeclineToken(token);
-  if (!p) return err(res, 401, 'That call is no longer available');
-  const call = finishCall(p.callId, 'declined', { endedBy: p.uid, reason: 'declined' });
+  const { token, callId, deviceToken } = req.body || {};
+
+  let uid = null;
+  let id = null;
+
+  const p = token ? readDeclineToken(token) : null;
+  if (p) {
+    uid = p.uid;
+    id = p.callId;
+  } else if (callId && deviceToken) {
+    const row = get('SELECT user_id FROM device_tokens WHERE token = ?', deviceToken);
+    const call = getCall(callId);
+    if (!row || !call) return err(res, 401, 'That call is no longer available');
+    /* Only the person being called may decline the call. */
+    if (row.user_id !== call.calleeId) return err(res, 403, 'That call is not yours to decline');
+    uid = row.user_id;
+    id = callId;
+  } else {
+    return err(res, 401, 'That call is no longer available');
+  }
+
+  const call = finishCall(id, 'declined', { endedBy: uid, reason: 'declined' });
   if (call) {
-    const other = call.callerId === p.uid ? call.calleeId : call.callerId;
+    const other = call.callerId === uid ? call.calleeId : call.callerId;
     emitToUser(other, 'call:declined', {
-      callId: p.callId,
-      by: p.uid,
-      byName: get('SELECT display_name FROM users WHERE id = ?', p.uid)?.display_name || null,
+      callId: id,
+      by: uid,
+      byName: get('SELECT display_name FROM users WHERE id = ?', uid)?.display_name || null,
       reason: 'declined',
     });
   }

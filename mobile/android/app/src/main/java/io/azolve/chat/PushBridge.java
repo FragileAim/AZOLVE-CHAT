@@ -35,6 +35,9 @@ public class PushBridge {
     private static final String TAG = "AzolvePush";
     private static final String PREFS = "azolve_push";
     private static final String KEY_TOKEN = "fcm_token";
+    /** The signed-in session, kept so a rotated FCM token can be re-registered
+        with the server while the app is closed. */
+    private static final String KEY_SESSION = "session_token";
 
     /* The token can arrive before the page exists. Keep it here so a late
        getToken() call still gets the right answer. */
@@ -54,6 +57,138 @@ public class PushBridge {
             sp.edit().putString(KEY_TOKEN, token).apply();
         } catch (Throwable t) {
             Log.w(TAG, "could not persist token: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Remembers the signed-in session so a token rotation can reach the server
+     * without the WebView being alive. Called by the page after login.
+     */
+    @JavascriptInterface
+    public String setSession(String token) {
+        try {
+            SharedPreferences sp = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            sp.edit().putString(KEY_SESSION, token == null ? "" : token).apply();
+            return "ok";
+        } catch (Throwable e) {
+            return "error:" + e.getMessage();
+        }
+    }
+
+    /**
+     * Issue 18/19: open a link outside the app.
+     *
+     * A WebView has one window. Letting it follow a link replaces the whole
+     * chat with the target page and there is no way back, which is why a shared
+     * location or an attachment link "opened inside the app". The OS browser
+     * (or the Maps app, for a maps URL) is the right destination.
+     */
+    @JavascriptInterface
+    public String openExternal(String url) {
+        try {
+            String u = url == null ? "" : url.trim();
+            if (u.isEmpty()) return "error:empty";
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(i);
+            return "ok";
+        } catch (Throwable e) {
+            /* No browser installed, or an unparseable URL. Try the plain
+               http(s) form before giving up. */
+            try {
+                String u = url == null ? "" : url.trim();
+                if (u.startsWith("http")) {
+                    Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(u));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                    return "ok";
+                }
+            } catch (Throwable ignored) { }
+            return "error:" + e.getMessage();
+        }
+    }
+
+    /**
+     * Issue 17: save an attachment to the phone.
+     *
+     * Accepts either a data: URL (already fetched by the page, so the file has
+     * a real name and never navigates the WebView) or an http(s) URL, which is
+     * handed to DownloadManager.
+     */
+    @JavascriptInterface
+    public String saveFile(String name, String mime, String source) {
+        try {
+            String src = source == null ? "" : source.trim();
+            String fileName = name == null || name.trim().isEmpty() ? "azolve-file" : name.trim();
+            if (src.isEmpty()) return "error:empty";
+
+            if (src.startsWith("data:")) {
+                int comma = src.indexOf(',');
+                if (comma < 0) return "error:bad-data";
+                String meta = src.substring(5, comma);
+                boolean base64 = meta.contains(";base64");
+                String payload = src.substring(comma + 1);
+                byte[] bytes = base64
+                        ? android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                        : Uri.decode(payload).getBytes("UTF-8");
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                    cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                            mime == null || mime.isEmpty() ? "application/octet-stream" : mime);
+                    cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                            android.os.Environment.DIRECTORY_DOWNLOADS);
+                    Uri out = activity.getContentResolver()
+                            .insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (out == null) return "error:no-target";
+                    java.io.OutputStream os = activity.getContentResolver().openOutputStream(out);
+                    if (os == null) return "error:no-stream";
+                    os.write(bytes);
+                    os.close();
+                } else {
+                    java.io.File dir = android.os.Environment
+                            .getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS);
+                    if (!dir.exists()) dir.mkdirs();
+                    java.io.File out = new java.io.File(dir, fileName);
+                    java.io.FileOutputStream os = new java.io.FileOutputStream(out);
+                    os.write(bytes);
+                    os.close();
+                }
+                return "ok";
+            }
+
+            if (src.startsWith("http")) {
+                android.app.DownloadManager dm =
+                        (android.app.DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) return "error:no-download-manager";
+                android.app.DownloadManager.Request req =
+                        new android.app.DownloadManager.Request(Uri.parse(src));
+                req.setTitle(fileName);
+                req.setNotificationVisibility(
+                        android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(
+                        android.os.Environment.DIRECTORY_DOWNLOADS, fileName);
+                req.addRequestHeader("Cookie", android.webkit.CookieManager.getInstance().getCookie(src));
+                dm.enqueue(req);
+                return "ok";
+            }
+
+            return "error:unsupported";
+        } catch (Throwable e) {
+            Log.w(TAG, "saveFile failed: " + e.getMessage());
+            return "error:" + e.getMessage();
+        }
+    }
+
+    /** The stored session token, or an empty string. */
+    static String sessionToken(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String t = sp.getString(KEY_SESSION, "");
+            return t == null ? "" : t;
+        } catch (Throwable e) {
+            return "";
         }
     }
 

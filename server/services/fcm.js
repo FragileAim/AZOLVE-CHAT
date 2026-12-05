@@ -148,13 +148,21 @@ export async function sendToUserFcm(userId, { title, body, data = {} } = {}) {
        lock screen. Data-only reaches AzolveMessagingService, which builds the
        call notification itself. */
     const isCall = data.kind === 'call' || data.kind === 'incoming_call';
+    /* "The call is over" messages are control messages for the native shell:
+       they must reach AzolveMessagingService so it can clear the ringing
+       notification, and a `notification` block would hand them to the system
+       tray instead, where the app never sees them. So they are data-only too,
+       just without the call's ring treatment. */
+    const isCallControl = typeof data.kind === 'string' && data.kind.startsWith('call_');
+    const dataOnly = isCall || isCallControl;
     const message = {
       token,
-      ...(isCall ? {} : { notification: { title, body } }),
+      ...(dataOnly ? {} : { notification: { title, body } }),
       /* `data` values must be strings in FCM v1. */
       data: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, String(v ?? '')])),
       android: {
         priority: 'HIGH',
+        ...(isCallControl ? { ttl: '2m', direct_boot_ok: true } : {}),
         ...(isCall
           ? {
               /* `ttl` is a protobuf Duration, so it must be a string with a
@@ -172,13 +180,13 @@ export async function sendToUserFcm(userId, { title, body, data = {} } = {}) {
                  the system before the app's storage is readable. */
               direct_boot_ok: true,
             }
-          : {
+          : (isCallControl ? {} : {
               notification: {
                 channel_id: 'azolve_messages',
                 sound: 'default',
                 visibility: 'PUBLIC',
               },
-            }),
+            })),
       },
       /* iOS: a data-only message is only delivered when APNs is told it is
          time-critical and background-capable. Without this block FCM sends

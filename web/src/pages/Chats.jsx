@@ -8,6 +8,7 @@ import { LANGS, langOf } from '../lib/i18n.js';
 import Hear, { SpeakingBars } from '../components/Hear.jsx';
 import { useSpeech, speechSupported, resolveVoice, nativeTtsAvailable, webSpeechSupported } from '../lib/speech.js';
 import { useCall } from '../components/CallHost.jsx';
+import { openExternal, downloadFile, mapsUrl } from '../lib/native.js';
 
 /* ============================== list ===================================== */
 export default function Chats() {
@@ -864,16 +865,32 @@ function MessageBubble({ m, mine, sender, showName, isGroup, me, participants, o
           {m.type === 'video' && m.mediaUrl && <div className="bubble-media"><video src={m.mediaUrl} controls /></div>}
           {m.type === 'voice' && m.mediaUrl && <div className="voice-note"><Icon name="mic" size={15} /><audio src={m.mediaUrl} controls /></div>}
           {m.type === 'file' && m.mediaUrl && (
-            <a className="file-card" href={m.mediaUrl} target="_blank" rel="noreferrer" download>
+            <button
+              type="button"
+              className="file-card"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                downloadFile(m.mediaUrl, m.mediaMeta?.name);
+              }}
+            >
               <Icon name="file" size={20} />
               <div><b>{m.mediaMeta?.name || 'Attachment'}</b><span>{bytes(m.mediaMeta?.size || 0)}</span></div>
               <Icon name="download" size={16} />
-            </a>
+            </button>
           )}
           {m.location && (
-            <a className="loc-card" href={`https://maps.google.com/?q=${m.location.lat},${m.location.lng}`} target="_blank" rel="noreferrer">
+            <button
+              type="button"
+              className="loc-card"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                openExternal(mapsUrl(m.location.lat, m.location.lng));
+              }}
+            >
               <Icon name="map" size={18} /><div><b>{m.location.name || 'Shared location'}</b><span>{m.location.lat?.toFixed(4)}, {m.location.lng?.toFixed(4)}</span></div>
-            </a>
+            </button>
           )}
           {m.contact && (
             <div className="contact-card"><Icon name="user" size={18} /><div><b>{m.contact.name}</b><span>{m.contact.phone || m.contact.username}</span></div></div>

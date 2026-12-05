@@ -43,13 +43,29 @@ public class CallActionReceiver extends BroadcastReceiver {
             } catch (Throwable ignored) { }
         }
 
-        if (token == null || token.isEmpty()) return;
+        /* A decline must always reach the server. When the payload carried no
+           token the tap used to be local-only and the caller kept ringing, so
+           fall back to the callId plus this device's own FCM token — a
+           credential the server can check against the call's callee. */
+        final String device = deviceToken(ctx);
+        if ((token == null || token.isEmpty()) && (callId == null || callId.isEmpty())) return;
 
         final Context app = ctx.getApplicationContext();
-        new Thread(() -> postDecline(app, token)).start();
+        new Thread(() -> postDecline(app, token, callId, device)).start();
     }
 
-    private static void postDecline(Context ctx, String token) {
+    private static String deviceToken(Context ctx) {
+        try {
+            android.content.SharedPreferences sp =
+                    ctx.getSharedPreferences("azolve_push", Context.MODE_PRIVATE);
+            String t = sp.getString("fcm_token", "");
+            return t == null ? "" : t;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static void postDecline(Context ctx, String token, String callId, String device) {
         String base = BuildConfig.APP_URL;
         if (base == null || base.isEmpty()) return;
         if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
@@ -62,7 +78,13 @@ public class CallActionReceiver extends BroadcastReceiver {
             c.setReadTimeout(8000);
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
-            String body = "{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+            String body;
+            if (token != null && !token.isEmpty()) {
+                body = "{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+            } else {
+                body = "{\"callId\":\"" + callId.replace("\\", "\\\\").replace("\"", "\\\"")
+                        + "\",\"deviceToken\":\"" + (device == null ? "" : device.replace("\\", "\\\\").replace("\"", "\\\"")) + "\"}";
+            }
             OutputStream os = c.getOutputStream();
             os.write(body.getBytes(StandardCharsets.UTF_8));
             os.close();

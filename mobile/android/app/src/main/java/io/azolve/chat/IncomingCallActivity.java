@@ -67,10 +67,38 @@ public class IncomingCallActivity extends Activity {
     public static final String EXTRA_DECLINE_TOKEN = "declineToken";
 
     private static final long RING_TIMEOUT_MS = 45000L;
+    /** How often this screen asks the server whether the call is still ringing. */
+    private static final long POLL_MS = 2000L;
+
+    /** The screen currently on top, so a "call ended" push can close it. */
+    public static volatile IncomingCallActivity current;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable timeout = new Runnable() {
         @Override public void run() { stopRinging(); dismissNotification(); finish(); }
+    };
+
+    /* A call that is hung up by the caller, or answered on another device, must
+       take this screen down. Relying only on the local 45 second timeout meant
+       the ring screen sat there long after the call was gone. Two independent
+       signals now close it: the server state poll below, and a data push with
+       kind=call_ended/call_missed that calls finishIfShowing(). */
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            final String id = callId;
+            if (id == null || id.length() == 0) return;
+            new Thread(() -> {
+                String state = fetchCallState(id);
+                if (state == null) return;
+                if (!"ringing".equals(state)) {
+                    handler.post(() -> {
+                        if (id.equals(callId)) { stopRinging(); dismissNotification(); finish(); }
+                    });
+                    return;
+                }
+                handler.postDelayed(poll, POLL_MS);
+            }).start();
+        }
     };
 
     private String callId;
@@ -107,6 +135,7 @@ public class IncomingCallActivity extends Activity {
         /* Volume keys should move the ring volume while this screen is up. */
         setVolumeControlStream(AudioManager.STREAM_RING);
 
+        current = this;
         if (!applyIntent(getIntent())) { finish(); return; }
     }
 
@@ -179,8 +208,15 @@ public class IncomingCallActivity extends Activity {
 
         setContentView(build());
 
+        /* The ringtone and the vibration are the whole point of this screen.
+           startRinging() existed but was never called, so the only sound was
+           the notification's single blip and the phone never vibrated. */
+        startRinging();
+
         handler.removeCallbacks(timeout);
         handler.postDelayed(timeout, RING_TIMEOUT_MS);
+        handler.removeCallbacks(poll);
+        handler.postDelayed(poll, POLL_MS);
         return true;
     }
 
@@ -194,8 +230,57 @@ public class IncomingCallActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(timeout);
+        handler.removeCallbacks(poll);
         stopRinging();
+        if (current == this) current = null;
         super.onDestroy();
+    }
+
+    /** Close this screen if it is showing the given call. Called from the push service. */
+    public static void finishIfShowing(String id) {
+        final IncomingCallActivity a = current;
+        if (a == null || id == null) return;
+        a.handler.post(() -> {
+            if (id.equals(a.callId)) {
+                a.stopRinging();
+                a.dismissNotification();
+                a.finish();
+            }
+        });
+    }
+
+    /**
+     * Ask the server whether this call is still ringing.
+     *
+     * Returns "ringing", "ended", "missed", "declined", "unknown" or null when
+     * the server could not be reached (in which case we keep ringing and let
+     * the local timeout be the backstop).
+     */
+    private String fetchCallState(String id) {
+        String base = BuildConfig.APP_URL;
+        if (base == null || base.length() == 0) return null;
+        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(base + "/api/push/call-state?callId=" + Uri.encode(id));
+            c = (HttpURLConnection) url.openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(6000);
+            c.setRequestProperty("Accept", "application/json");
+            if (c.getResponseCode() != 200) return null;
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[1024];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            in.close();
+            org.json.JSONObject j = new org.json.JSONObject(buf.toString("UTF-8"));
+            return j.optString("state", "unknown");
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
     }
 
     /* ------------------------------------------------------------------ UI */
@@ -344,13 +429,32 @@ public class IncomingCallActivity extends Activity {
 
     private void decline() {
         final String token = declineToken;
-        if (token != null && token.length() > 0) {
-            new Thread(new Runnable() {
-                @Override public void run() { postDecline(token); }
-            }).start();
-        }
+        final String id = callId;
+        /* Without a decline token the caller used to keep ringing: the tap only
+           dismissed the local screen. The device token is a credential the
+           server can verify against the call's callee, so it is used as a
+           fallback and the decline always reaches the server. */
+        final String device = deviceToken();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                if (token != null && token.length() > 0) postDecline(token, null, null);
+                else if (id != null && id.length() > 0) postDecline(null, id, device);
+            }
+        }).start();
         dismissNotification();
         finish();
+    }
+
+    /** The FCM token this install registered with the server, if any. */
+    private String deviceToken() {
+        try {
+            android.content.SharedPreferences sp =
+                    getSharedPreferences("azolve_push", MODE_PRIVATE);
+            String t = sp.getString("fcm_token", "");
+            return t == null ? "" : t;
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     /** Clear the ringing tray entry that raised this screen. */
@@ -369,7 +473,7 @@ public class IncomingCallActivity extends Activity {
      * signed in on this device. Best effort: if it fails the caller's own ring
      * timeout still ends the call.
      */
-    private void postDecline(String token) {
+    private void postDecline(String token, String id, String device) {
         String base = BuildConfig.APP_URL;
         if (base == null || base.length() == 0) return;
         if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
@@ -382,7 +486,13 @@ public class IncomingCallActivity extends Activity {
             c.setReadTimeout(8000);
             c.setDoOutput(true);
             c.setRequestProperty("Content-Type", "application/json");
-            String body = "{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+            String body;
+            if (token != null) {
+                body = "{\"token\":\"" + token.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}";
+            } else {
+                body = "{\"callId\":\"" + id.replace("\\", "\\\\").replace("\"", "\\\"")
+                        + "\",\"deviceToken\":\"" + (device == null ? "" : device.replace("\\", "\\\\").replace("\"", "\\\"")) + "\"}";
+            }
             OutputStream os = c.getOutputStream();
             os.write(body.getBytes(StandardCharsets.UTF_8));
             os.close();

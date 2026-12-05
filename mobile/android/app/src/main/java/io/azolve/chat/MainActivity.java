@@ -2,9 +2,18 @@ package io.azolve.chat;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.DownloadManager;
+import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.Uri;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
 import android.os.Build;
 import android.view.WindowManager;
 import android.os.Bundle;
@@ -12,6 +21,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.ConsoleMessage;
+import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -20,16 +30,20 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.URLUtil;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.view.ViewGroup;
+import android.graphics.Bitmap;
 
 import android.app.Activity;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -68,9 +82,24 @@ public class MainActivity extends Activity {
     private static final String LIVE_URL = BuildConfig.APP_URL;
     private static final int REQ_PERMS = 4101;
     private static final int REQ_FILE = 4102;
+    private static final int REQ_NOTIFS = 4103;
+    private static final int REQ_CAMERA_FILE = 4104;
     /** Quiet retries of the first navigation while the reconnect card is up. */
-    private static final long AUTO_RETRY_MS = 7000;
-    private static final int MAX_AUTO_RETRIES = 8;
+    private static final long AUTO_RETRY_MS = 6000;
+    /**
+     * There is deliberately no cap any more.
+     *
+     * The old code stopped after 8 tries (about 56 seconds) while the card
+     * still promised it "will continue on its own". A Render cold start can
+     * take longer than that, so the app gave up exactly when the server was
+     * about to wake. Retries now continue with a gentle backoff until the app
+     * loads or the user leaves.
+     */
+    private static final long AUTO_RETRY_MAX_MS = 15000;
+    /** After this many failed live loads, use the copy bundled in the APK. */
+    private static final int OFFLINE_FALLBACK_AFTER = 3;
+    /** How long a page gets to render before we admit it is blank. */
+    private static final long BLANK_CHECK_MS = 9000;
 
     /* The live instance, so bridges can reach the page without holding a
        Context that outlives the Activity. */
@@ -92,11 +121,36 @@ public class MainActivity extends Activity {
     private WebView web;
     private TtsBridge tts;
     private ValueCallback<Uri[]> filePathCallback;
+    private Uri pendingCameraUri;
     private PermissionRequest pendingWebPermission;
+    private String[] pendingWebResources;
     private View splash;
     private View errorBox;
+    private FrameLayout rootView;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean firstLoadDone;
+    /** True once React has actually rendered into #root. */
+    private boolean appMounted = false;
     private int retryAttempts;
+    /** True once the bundled copy is what is on screen. */
+    private boolean usingLocalBundle;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    /**
+     * One permission dialog at a time.
+     *
+     * Android only shows a single runtime-permission dialog at a time. The old
+     * code called requestPermissions() twice in onCreate (notifications, then
+     * camera+mic) and again from onPermissionRequest, so the second call was
+     * silently dropped — which is why a first launch either asked for
+     * notifications but never for the camera, or the other way round, and why a
+     * call that asked for the mic while another prompt was open never got an
+     * answer.
+     */
+    private final ArrayDeque<Object[]> permQueue = new ArrayDeque<>();
+    private boolean permInFlight;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -118,6 +172,7 @@ public class MainActivity extends Activity {
         }
 
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         root.setBackgroundColor(0xFF07070C);
         web = new WebView(this);
         root.addView(web, new FrameLayout.LayoutParams(
@@ -156,7 +211,7 @@ public class MainActivity extends Activity {
            the prompt makes sense. */
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7001);
+            enqueuePerms(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIFS);
         }
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
@@ -169,13 +224,58 @@ public class MainActivity extends Activity {
         s.setBuiltInZoomControls(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.23");
+        /* target=_blank used to load in the same WebView, replacing the chat.
+           With multiple windows enabled the request reaches onCreateWindow,
+           which hands it to the system browser. */
+        s.setSupportMultipleWindows(true);
+        s.setJavaScriptCanOpenWindowsAutomatically(true);
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.27");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
 
         web.setBackgroundColor(0xFF07070C);
         web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        /* Attachments. A WebView has no download UI of its own: an <a download>
+           tap was simply swallowed, which is why tapping a file did nothing.
+           http(s) goes to the system DownloadManager; a blob:/data: URL (what
+           the app produces for an uploaded file) is read in-page and written
+           out by the bridge. */
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            if (url == null || url.isEmpty()) return;
+            String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            if (url.startsWith("blob:") || url.startsWith("data:")) {
+                String js = "(function(){try{fetch(" + org.json.JSONObject.quote(url) + ")"
+                        + ".then(function(r){return r.blob();}).then(function(b){"
+                        + "var fr=new FileReader();fr.onload=function(){"
+                        + "try{window.AzolvePush.saveFile(" + org.json.JSONObject.quote(name) + ","
+                        + org.json.JSONObject.quote(mimeType == null ? "application/octet-stream" : mimeType) + ","
+                        + "fr.result);}catch(e){}};fr.readAsDataURL(b);});}catch(e){}})()";
+                web.evaluateJavascript(js, null);
+                return;
+            }
+            try {
+                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) { openExternally(Uri.parse(url)); return; }
+                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                String cookie = CookieManager.getInstance().getCookie(url);
+                if (cookie != null && !cookie.isEmpty()) req.addRequestHeader("Cookie", cookie);
+                if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
+                req.setMimeType(mimeType);
+                req.setTitle(name);
+                req.setDescription("AZOLVE CHAT download");
+                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                dm.enqueue(req);
+                android.widget.Toast.makeText(this, "Downloading " + name, android.widget.Toast.LENGTH_SHORT).show();
+            } catch (Throwable t) {
+                android.util.Log.w("AzolveWeb", "download failed: " + t.getMessage());
+                openExternally(Uri.parse(url));
+            }
+        });
 
         /* The backend is a Render free instance that sleeps after ~15 minutes idle.
            A cold start takes 30-60 seconds. Without this overlay the WebView shows
@@ -193,10 +293,21 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                /* Arm the blank check from the start of the navigation, not from
+                   onPageFinished. A page whose bundle never executes still fires
+                   onPageFinished, but a page that hangs never does — and that was
+                   the case where the loading bar stayed forever with no retry. */
+                armBlankCheck();
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 firstLoadDone = true;
                 if (splash != null) splash.setVisibility(View.GONE);
-                watchForBlankApp();
+                if (errorBox != null) errorBox.setVisibility(View.GONE);
+                retryAttempts = 0;
+                armBlankCheck();
             }
 
             /**
@@ -217,7 +328,11 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
                 // Only a failed top-level navigation is worth interrupting the user for.
                 if (request != null && !request.isForMainFrame()) return;
-                if (firstLoadDone) return;
+                /* Chromium's own "Webpage not available" page used to appear
+                   when a later navigation failed (accepting a call while the
+                   server was asleep, for example). Cover it with the branded
+                   card instead, whatever the load number. */
+                if (inCall) return;
                 if (splash != null) splash.setVisibility(View.GONE);
                 if (errorBox != null) errorBox.setVisibility(View.VISIBLE);
                 /* A cold start on a sleeping host used to mean an error card
@@ -247,13 +362,19 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) { }
                     return true;
                 }
-                // Keep the app inside the WebView; hand external links to the system browser.
+                /* Everything that is not the app itself belongs to the system.
+                   Before this, a shared location card, an attachment link or any
+                   web link opened *inside* the WebView and replaced the chat,
+                   with no way back. Internal navigation is hash-only, so it
+                   never reaches this callback. */
+                if (request.isForMainFrame() && isExternalHost(host)) {
+                    openExternally(uri);
+                    return true;
+                }
                 if (scheme.equals("http") || scheme.equals("https") || scheme.equals("file")) {
                     return false;
                 }
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                } catch (Exception ignored) { }
+                openExternally(uri);
                 return true;
             }
         });
@@ -262,38 +383,131 @@ public class MainActivity extends Activity {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 runOnUiThread(() -> {
+                    /* A second request while one is still unanswered would
+                       overwrite it, and the first call would hang forever with
+                       no camera and no mic. Resolve the stale one first. */
+                    if (pendingWebPermission != null) {
+                        try { pendingWebPermission.deny(); } catch (Throwable ignored) { }
+                        pendingWebPermission = null;
+                        pendingWebResources = null;
+                    }
+
                     List<String> needed = new ArrayList<>();
                     for (String r : request.getResources()) {
                         if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) needed.add(Manifest.permission.RECORD_AUDIO);
                         if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needed.add(Manifest.permission.CAMERA);
                     }
                     if (needed.isEmpty()) { request.grant(request.getResources()); return; }
+
                     List<String> missing = new ArrayList<>();
                     for (String p : needed) {
-                        if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) missing.add(p);
+                        if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED && !missing.contains(p)) {
+                            missing.add(p);
+                        }
                     }
                     if (missing.isEmpty()) {
                         request.grant(request.getResources());
-                    } else {
-                        pendingWebPermission = request;
-                        requestPermissions(missing.toArray(new String[0]), REQ_PERMS);
+                        return;
                     }
+                    pendingWebPermission = request;
+                    pendingWebResources = request.getResources();
+                    enqueuePerms(missing.toArray(new String[0]), REQ_PERMS);
                 });
             }
 
+            /**
+             * The file picker.
+             *
+             * It used to offer only the document browser, so there was no way to
+             * take a photo and attach it. The chooser now carries a camera
+             * intent as an initial intent, which Android shows as a second
+             * option next to Files.
+             */
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = cb;
                 try {
-                    Intent intent = params.createIntent();
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    startActivityForResult(Intent.createChooser(intent, "Select file"), REQ_FILE);
+                    Intent content = params.createIntent();
+                    content.addCategory(Intent.CATEGORY_OPENABLE);
+
+                    Intent chooser = new Intent(Intent.ACTION_CHOOSER);
+                    chooser.putExtra(Intent.EXTRA_INTENT, content);
+                    chooser.putExtra(Intent.EXTRA_TITLE, "Attach");
+
+                    try {
+                        Intent capture = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                        java.io.File dir = new java.io.File(getCacheDir(), "captures");
+                        if (!dir.exists()) dir.mkdirs();
+                        java.io.File photo = new java.io.File(dir, "azolve_" + System.currentTimeMillis() + ".jpg");
+                        pendingCameraUri = androidx.core.content.FileProvider.getUriForFile(
+                                MainActivity.this, getPackageName() + ".files", photo);
+                        capture.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraUri);
+                        capture.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                        chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{capture});
+                    } catch (Throwable t) {
+                        /* No camera app, or no FileProvider: the picker still works. */
+                        pendingCameraUri = null;
+                    }
+
+                    startActivityForResult(chooser, REQ_FILE);
                     return true;
                 } catch (Exception e) {
                     filePathCallback = null;
                     return false;
                 }
+            }
+
+            /** target=_blank: hand the URL to the system browser, never the shell. */
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture,
+                                          android.os.Message resultMsg) {
+                try {
+                    WebView popup = new WebView(MainActivity.this);
+                    popup.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                            openExternally(req.getUrl());
+                            v.destroy();
+                            return true;
+                        }
+                    });
+                    WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                    transport.setWebView(popup);
+                    resultMsg.sendToTarget();
+                    return true;
+                } catch (Throwable t) {
+                    return false;
+                }
+            }
+
+            /** Full-screen video. Without this a <video> fullscreen request did nothing. */
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) {
+                    try { callback.onCustomViewHidden(); } catch (Throwable ignored) { }
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                if (rootView != null) {
+                    rootView.addView(view, new FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT));
+                }
+                if (web != null) web.setVisibility(View.GONE);
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                if (customView == null) return;
+                if (rootView != null) rootView.removeView(customView);
+                customView = null;
+                if (web != null) web.setVisibility(View.VISIBLE);
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                try { if (customViewCallback != null) customViewCallback.onCustomViewHidden(); } catch (Throwable ignored) { }
+                customViewCallback = null;
             }
 
             @Override
@@ -309,7 +523,7 @@ public class MainActivity extends Activity {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) ask.add(p);
         }
         if (!ask.isEmpty()) {
-            requestPermissions(ask.toArray(new String[0]), REQ_PERMS);
+            enqueuePerms(ask.toArray(new String[0]), REQ_PERMS);
         }
 
         if (savedInstanceState != null) {
@@ -321,13 +535,17 @@ public class MainActivity extends Activity {
                the call is never joined — which is exactly the "screen goes
                blank when I receive a call" report. */
             String callUrl = callUrlFromIntent(getIntent());
+            String chatUrl = chatUrlFromIntent(getIntent());
             web.loadUrl(callUrl != null ? callUrl
-                    : (LIVE_URL != null && LIVE_URL.length() > 0 ? LIVE_URL : LOCAL_URL));
+                    : (chatUrl != null ? chatUrl : startUrl()));
         }
 
         /* The app may have been launched *by* the Google return trip, in which
            case the session is already sitting in the intent. */
         handleOAuthIntent(getIntent());
+        /* A cold start from a message notification: the URL above already
+           carries the thread, so there is nothing left to do here. */
+        getIntent().removeExtra("conversationId");
     }
 
     /**
@@ -351,8 +569,7 @@ public class MainActivity extends Activity {
         String callId = intent.getStringExtra("callId");
         if (callId == null || callId.length() == 0) return null;
 
-        String base = (LIVE_URL != null && LIVE_URL.length() > 0) ? LIVE_URL : LOCAL_URL;
-        if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        String base = baseUrl();
 
         String peer = intent.getStringExtra("fromId");
         String type = intent.getStringExtra("type");
@@ -376,15 +593,151 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    /**
+     * A message notification tap must open that conversation.
+     *
+     * The PendingIntent has always carried the conversationId; nothing read it,
+     * so every message notification opened the home screen.
+     */
+    private String chatUrlFromIntent(Intent intent) {
+        if (intent == null) return null;
+        String convId = intent.getStringExtra("conversationId");
+        if (convId == null || convId.length() == 0) return null;
+        intent.removeExtra("conversationId");
+        return baseUrl() + "?r=" + System.currentTimeMillis() + "#/chats/" + Uri.encode(convId);
+    }
+
+    private String baseUrl() {
+        String base = (LIVE_URL != null && LIVE_URL.length() > 0) ? LIVE_URL : LOCAL_URL;
+        return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+    }
+
+    /**
+     * Where the first navigation should go.
+     *
+     * With no network at all there is no point showing "Reconnecting…" over an
+     * empty WebView: the app shell that ships inside the APK is already on the
+     * device, so it is loaded immediately and the person can at least read
+     * their cached conversations.
+     */
+    private String startUrl() {
+        if (LIVE_URL == null || LIVE_URL.length() == 0) return LOCAL_URL;
+        if (!hasNetwork()) {
+            usingLocalBundle = true;
+            return LOCAL_URL;
+        }
+        return LIVE_URL;
+    }
+
+    private boolean hasNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return true;
+            NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** True for any host that is not this app's own server. */
+    private boolean isExternalHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        if (ASSET_HOST.equals(host)) return false;
+        try {
+            String live = Uri.parse(LIVE_URL == null ? "" : LIVE_URL).getHost();
+            if (live != null && live.equalsIgnoreCase(host)) return false;
+        } catch (Throwable ignored) { }
+        return true;
+    }
+
+    /**
+     * Hand a URL to whatever app owns it. geo:/maps links go to Maps, http(s)
+     * to the default browser, everything else to the system.
+     */
+    private void openExternally(Uri uri) {
+        if (uri == null) return;
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, uri);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable t) {
+            /* No handler for the scheme: fall back to a browser for http(s). */
+            try {
+                if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                }
+            } catch (Throwable ignored) { }
+        }
+    }
+
     /** Handle a call notification tapped while the Activity is already alive. */
     private void handleCallIntent(Intent intent) {
-        String url = callUrlFromIntent(intent);
-        if (url == null) return;
+        if (intent == null || !intent.getBooleanExtra("openCall", false)) return;
+        String callId = intent.getStringExtra("callId");
+        if (callId == null || callId.length() == 0) return;
+
+        /* Issue: pressing Accept left the ringing notification in the shade
+           forever. It is cancelled here, before anything else happens. */
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(AzolveMessagingService.callNotificationId(callId));
+        } catch (Throwable ignored) { }
+        IncomingCallActivity.finishIfShowing(callId);
+
+        String fromId = intent.getStringExtra("fromId");
+        String fromName = intent.getStringExtra("fromName");
+        String type = intent.getStringExtra("type");
+        String convId = intent.getStringExtra("conversationId");
+
         /* The WebView is paused in onPause(); without this the call stage is
            queued but never painted, which reads as a blank screen. */
-        web.resumeTimers();
-        web.onResume();
-        web.loadUrl(url);
+        if (web != null) {
+            web.resumeTimers();
+            web.onResume();
+        }
+
+        /* If the app is already running, hand the call to the live page instead
+           of reloading the whole bundle. A reload meant a slow server could
+           make the caller give up before the app finished booting, and a failed
+           load showed Chromium's error page. */
+        if (firstLoadDone && web != null) {
+            String js = "(function(){try{var h=window.__azolveNativeCall;"
+                    + "if(typeof h!=='function')return false;"
+                    + "h({callId:" + quote(callId)
+                    + ",fromId:" + quote(fromId)
+                    + ",fromName:" + quote(fromName)
+                    + ",type:" + quote(type)
+                    + ",conversationId:" + quote(convId)
+                    + "});return true;}catch(e){return false;}})()";
+            intent.removeExtra("openCall");
+            intent.removeExtra("callId");
+            web.evaluateJavascript(js, value -> {
+                if ("true".equals(value)) return;
+                /* No handler on the page (broken bundle): fall back to a load. */
+                String url = callUrlFromIntent(intent);
+                if (url != null && web != null) web.loadUrl(url);
+            });
+            return;
+        }
+
+        String url = callUrlFromIntent(intent);
+        if (url != null && web != null) web.loadUrl(url);
+    }
+
+    /** Handle a message notification tapped while the Activity is already alive. */
+    private void handleChatIntent(Intent intent) {
+        String convId = intent == null ? null : intent.getStringExtra("conversationId");
+        if (convId == null || convId.length() == 0) return;
+        intent.removeExtra("conversationId");
+        if (firstLoadDone && web != null) {
+            web.evaluateJavascript("location.hash='#/chats/" + convId.replace("'", "") + "';", null);
+        }
+    }
+
+    private static String quote(String v) {
+        return org.json.JSONObject.quote(v == null ? "" : v);
     }
 
     /**
@@ -435,6 +788,7 @@ public class MainActivity extends Activity {
         setIntent(intent);
         handleOAuthIntent(intent);
         handleCallIntent(intent);
+        handleChatIntent(intent);
     }
 
     /**
@@ -604,8 +958,10 @@ public class MainActivity extends Activity {
         msg.setPadding(0, dp(22), 0, 0);
 
         TextView hint = new TextView(this);
-        hint.setText("AZOLVE CHAT is having trouble reaching your workspace. "
-                + "Check your connection — this screen will continue on its own.");
+        hint.setText(usingLocalBundle
+                ? "Showing the offline copy of AZOLVE CHAT. Retrying the live server in the background."
+                : "AZOLVE CHAT is having trouble reaching your workspace. "
+                  + "Check your connection — retrying automatically.");
         hint.setTextColor(0xFF8A8AA0);
         hint.setTextSize(13f);
         hint.setGravity(Gravity.CENTER);
@@ -644,7 +1000,9 @@ public class MainActivity extends Activity {
         if (errorBox != null) errorBox.setVisibility(View.GONE);
         if (splash != null) splash.setVisibility(View.VISIBLE);
         firstLoadDone = false;
-        web.loadUrl(LIVE_URL != null && LIVE_URL.length() > 0 ? LIVE_URL : LOCAL_URL);
+        appMounted = false;
+        retryAttempts = 0;
+        web.loadUrl(startUrl());
     }
 
     /**
@@ -656,13 +1014,129 @@ public class MainActivity extends Activity {
      * and the button remains as a manual override.
      */
     private void scheduleAutoRetry() {
-        if (retryAttempts >= MAX_AUTO_RETRIES) return;
         retryAttempts++;
+
+        /* Issue 23: the old code gave up after eight tries (~56s) while the
+           card promised it would keep going. A cold Render container can take
+           longer than that, so the retry loop never stops now; it just slows
+           down. Delay grows 6s -> 9s -> 12s -> 15s and stays there. */
+        long delay = AUTO_RETRY_MS + (long) Math.min(retryAttempts - 1, 3) * 3000L;
+        if (delay > AUTO_RETRY_MAX_MS) delay = AUTO_RETRY_MAX_MS;
+
+        /* Issue 24: after a few failures assume the network is the problem and
+           fall back to the copy of the app bundled in the APK, so a first
+           launch with no internet shows the real UI instead of "Reconnecting…"
+           forever. The live site is still retried in the background. */
+        final boolean tryLocal = retryAttempts >= OFFLINE_FALLBACK_AFTER && !usingLocalBundle;
+
         web.postDelayed(() -> {
-            if (firstLoadDone) return;
+            /* appMounted, not firstLoadDone: a page that finished loading but
+               never rendered anything is exactly what we are retrying. */
+            if (appMounted) return;
             if (errorBox == null || errorBox.getVisibility() != View.VISIBLE) return;
-            web.loadUrl(LIVE_URL != null && LIVE_URL.length() > 0 ? LIVE_URL : LOCAL_URL);
-        }, AUTO_RETRY_MS);
+
+            if (tryLocal && LOCAL_URL != null && LOCAL_URL.length() > 0) {
+                usingLocalBundle = true;
+                web.loadUrl(LOCAL_URL);
+                /* Probe the live site once, later, so a server that came back
+                   is picked up without the offline copy being replaced by a
+                   failing load. If the probe fails we simply fall back to the
+                   bundled copy again. */
+                ui.postDelayed(() -> {
+                    if (hasNetwork() && LIVE_URL != null && LIVE_URL.length() > 0) {
+                        web.loadUrl(LIVE_URL);
+                    }
+                }, AUTO_RETRY_MAX_MS * 4);
+                return;
+            }
+
+            /* Once the offline copy is on screen, keep it there: retrying the
+               live site from a working offline UI is how the app ended up back
+               on the error card with no way out. */
+            if (usingLocalBundle && LOCAL_URL != null && LOCAL_URL.length() > 0) {
+                web.loadUrl(LOCAL_URL);
+                return;
+            }
+            web.loadUrl(startUrl());
+        }, delay);
+    }
+
+    /**
+     * Issue 22: the "blank screen" check.
+     *
+     * <p>The old code only reacted to onReceivedError. A page that loads with
+     * HTTP 200 but whose bundle never mounts leaves the splash sitting there
+     * forever with no way out. This arms a timer after every navigation and
+     * looks at whether React actually rendered anything into #root.
+     */
+    private void armBlankCheck() {
+        if (web == null) return;
+        web.removeCallbacks(blankCheck);
+        web.postDelayed(blankCheck, BLANK_CHECK_MS);
+    }
+
+    private final Runnable blankCheck = new Runnable() {
+        @Override public void run() {
+            if (web == null) return;
+            web.evaluateJavascript(
+                    "(function(){try{var r=document.getElementById('root');"
+                            + "if(!r)return 0;return r.childElementCount;}catch(e){return -1;}})()",
+                    value -> {
+                        int n;
+                        try { n = Integer.parseInt(String.valueOf(value).replaceAll("[^0-9-]", "")); }
+                        catch (Throwable ignored) { n = -1; }
+
+                        if (n > 0) {
+                            /* React is mounted: this is a real page, not a
+                               blank one. Clear whatever the retry loop left
+                               behind and stop checking. */
+                            appMounted = true;
+                            if (errorBox != null) errorBox.setVisibility(View.GONE);
+                            if (splash != null) splash.setVisibility(View.GONE);
+                            return;
+                        }
+
+                        /* Still empty. onPageFinished fires for a page whose
+                           bundle never executed, which is exactly the case the
+                           old check missed, so this cannot depend on the load
+                           having "finished". */
+                        if (splash != null) splash.setVisibility(View.GONE);
+                        if (errorBox != null) errorBox.setVisibility(View.VISIBLE);
+                        scheduleAutoRetry();
+                        if (web != null) web.postDelayed(blankCheck, BLANK_CHECK_MS);
+                    });
+        }
+    };
+
+    /**
+     * Issue 11/12: one permission prompt at a time.
+     *
+     * <p>Android will only show one runtime-permission dialog at a time. The
+     * old code fired the notification request and the camera/mic request in
+     * the same tick, so the second one was silently dropped; and a WebView
+     * permission request that arrived while a prompt was open was never
+     * answered at all, which left the call hanging. Everything now goes
+     * through this queue.
+     */
+    private void enqueuePerms(String[] perms, int code) {
+        if (perms == null || perms.length == 0) return;
+        if (permInFlight) {
+            permQueue.add(new Object[]{perms, code});
+            return;
+        }
+        permInFlight = true;
+        try {
+            requestPermissions(perms, code);
+        } catch (Throwable t) {
+            permInFlight = false;
+            drainPermQueue();
+        }
+    }
+
+    private void drainPermQueue() {
+        Object[] next = permQueue.poll();
+        if (next == null) return;
+        enqueuePerms((String[]) next[0], (Integer) next[1]);
     }
 
     private int dp(int v) {
@@ -672,19 +1146,36 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(requestCode, permissions, results);
-        if (requestCode != REQ_PERMS) return;
-        if (pendingWebPermission != null) {
+
+        if (requestCode == REQ_PERMS && pendingWebPermission != null) {
+            /* Issue 8: build the grant list from what the page ASKED for and
+               what is now actually granted, not from the result array alone.
+               The old code only looked at the permissions in this one request,
+               so a video call where the mic was already allowed but the camera
+               was just granted sent back "camera only" and getUserMedia failed
+               with NotAllowedError. */
             List<String> grant = new ArrayList<>();
-            for (int i = 0; i < permissions.length; i++) {
-                if (results[i] == PackageManager.PERMISSION_GRANTED) {
-                    if (permissions[i].equals(Manifest.permission.RECORD_AUDIO)) grant.add(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
-                    if (permissions[i].equals(Manifest.permission.CAMERA)) grant.add(PermissionRequest.RESOURCE_VIDEO_CAPTURE);
+            String[] asked = pendingWebResources != null ? pendingWebResources : new String[0];
+            for (String res : asked) {
+                String perm = null;
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) perm = Manifest.permission.RECORD_AUDIO;
+                else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) perm = Manifest.permission.CAMERA;
+                if (perm == null) continue;
+                if (checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+                        && !grant.contains(res)) {
+                    grant.add(res);
                 }
             }
-            if (grant.isEmpty()) pendingWebPermission.deny();
-            else pendingWebPermission.grant(grant.toArray(new String[0]));
+            try {
+                if (grant.isEmpty()) pendingWebPermission.deny();
+                else pendingWebPermission.grant(grant.toArray(new String[0]));
+            } catch (Throwable ignored) { /* page navigated away */ }
             pendingWebPermission = null;
+            pendingWebResources = null;
         }
+
+        permInFlight = false;
+        drainPermQueue();
     }
 
     @Override
@@ -692,6 +1183,12 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_FILE) {
             if (filePathCallback == null) return;
             Uri[] out = null;
+            /* Issue 20: a photo taken with the camera comes back with a null
+               data intent on some OEMs; the URI we handed to the camera app is
+               the real answer. */
+            if (resultCode != RESULT_OK && pendingCameraUri != null) {
+                out = new Uri[]{pendingCameraUri};
+            }
             if (resultCode == RESULT_OK && data != null) {
                 if (data.getClipData() != null) {
                     int n = data.getClipData().getItemCount();
@@ -701,6 +1198,7 @@ public class MainActivity extends Activity {
                     out = new Uri[]{data.getData()};
                 }
             }
+            pendingCameraUri = null;
             filePathCallback.onReceiveValue(out);
             filePathCallback = null;
             return;
@@ -756,6 +1254,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (current == this) current = null;
+        if (customView != null) {
+            try { ((ViewGroup) customView.getParent()).removeView(customView); } catch (Throwable ignored) { }
+            customView = null;
+        }
+        if (ui != null) ui.removeCallbacksAndMessages(null);
+        if (web != null) web.removeCallbacks(blankCheck);
         if (tts != null) { tts.shutdown(); tts = null; }
         if (CallForegroundService.running) CallForegroundService.stop(this);
         inCall = false;
@@ -776,7 +1280,15 @@ public class MainActivity extends Activity {
     public void setInCall(boolean active, boolean video, String peer) {
         inCall = active;
         if (active) {
-            CallForegroundService.start(this, video, peer);
+            /* Issue 9: on Android 14 startForeground() with the microphone type
+               throws SecurityException if RECORD_AUDIO was denied, and an
+               uncaught throw from a bridge call kills the app. Only claim the
+               types we can legally claim. */
+            boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean cam = checkSelfPermission(Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED;
+            CallForegroundService.start(this, video && cam, peer, mic, video && cam);
         } else {
             CallForegroundService.stop(this);
         }

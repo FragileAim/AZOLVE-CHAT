@@ -3,11 +3,32 @@ const REFRESH_KEY = 'azolve.refresh';
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const getRefresh = () => localStorage.getItem(REFRESH_KEY);
+
+/* Issue 15: Firebase can rotate the push token while the app is closed. The
+   native shell receives the new token in onNewToken(), but it cannot register
+   it with the server without a session, so it had to wait until the app was
+   opened again — meaning notifications and calls were silently missed in
+   between. Handing the session to the shell lets it re-register immediately. */
+const syncNativeSession = (token) => {
+  try {
+    const b = window.AzolvePush;
+    if (b && typeof b.setSession === 'function') b.setSession(token || '');
+  } catch { /* not the native shell */ }
+};
+
 export const setSession = ({ token, refreshToken }) => {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (token) { localStorage.setItem(TOKEN_KEY, token); syncNativeSession(token); }
   if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
 };
-export const clearSession = () => { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(REFRESH_KEY); };
+export const clearSession = () => {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_KEY);
+  syncNativeSession('');
+};
+
+/* A session restored from a previous launch is already in localStorage before
+   this module finishes loading, so push it across once at startup too. */
+try { syncNativeSession(localStorage.getItem(TOKEN_KEY) || ''); } catch { /* no storage */ }
 
 let refreshing = null;
 

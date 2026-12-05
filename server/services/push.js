@@ -165,6 +165,12 @@ export async function sendToUser(userId, payload) {
     sent += await sendToUserFcm(userId, { title, body, data: flat });
   } catch { /* FCM is optional; web push still runs */ }
 
+  /* Issue 4/5: "the call is over" messages are control messages for the native
+     shell — they exist to clear the ringing notification and close the call
+     screen. Showing them as a browser notification would be noise, and the
+     service worker already closes the matching notification on its own. */
+  if (typeof p.kind === 'string' && p.kind.startsWith('call_')) return sent;
+
   /* --- browsers --- */
   if (!vapidKeys()) return sent;
 
