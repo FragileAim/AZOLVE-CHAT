@@ -78,3 +78,59 @@
 - `node scripts/verify-call-fixes.mjs` → ALL CHECKS PASSED (8/8) against the real server and real SQLite DB.
 - APK: versionCode 37 / versionName 1.1.27; dex contains `call-state`, `call_ended`, `call_missed`, `call_declined`, `setSession`, `openExternal`, `saveFile`, `ic_notification`, `captures`, `finishIfShowing`.
 - JS bundle `index-CW8Vq6UR.js` identical in `web/dist` and inside the APK; no demo data.
+
+## Release 1.1.28 — the four re-reported call defects (COMPLETE)
+
+### 1. Call arriving while the app is open produced both screens
+Root cause: `AzolveMessagingService.onMessageReceived` runs on a Firebase worker
+thread, and it called `WebView.evaluateJavascript` directly. WebView is
+single-threaded, so the call threw "A WebView method was called on thread
+'FirebaseMessaging'", `evalJsWithResult`'s own catch swallowed it and invoked
+the callback synchronously with `"null"`, the handler read that as "the page did
+not claim the call", and posted the system notification immediately — which is
+why it appeared at once rather than after the 1.5 s grace period.
+Fix: the whole hand-off is posted to the main looper, and `evalJsWithResult`
+itself re-posts when it is called off the main thread. When the page does claim
+the call, any leftover notification and ringtone for that call are cleared.
+
+### 2. No ringing on an unlocked phone
+A full-screen intent is only launched when the screen is locked or off; an
+unlocked phone just gets a heads-up notification, and a notification channel
+plays its sound exactly once and cannot loop.
+Fix: new `CallRingService` loops the phone's ringtone (MediaPlayer, looping) and
+repeats the vibration pattern for the whole 45 s ring window. It is started for
+every call notification and stopped on accept, decline, swipe, call-over push
+and ring-screen teardown. `IncomingCallActivity` stops it and takes the sound
+over, so a locked phone rings from the screen and an unlocked phone rings from
+the service — never both. If Android refuses a background service start, the
+service promotes itself to a foreground service using the already-posted call
+notification, so the ring cannot silently fail.
+
+### 3. Notification survived Accept when the app was closed
+Root cause: `handleCallIntent` (which cancels the notification) was only wired to
+`onNewIntent`. A cold start never reaches `onNewIntent`, so nothing cancelled it.
+Fix: `dismissCallNotification` is called from `onCreate`, and deliberately before
+`callUrlFromIntent` consumes `openCall`/`callId` — otherwise it would have been a
+no-op. It stops the ring service, cancels the notification and closes the ring
+screen. The call notification is also no longer `ongoing`, so it can always be
+swiped away, and swiping it silences the ring.
+
+### 4. Crash when a call started with mic and camera both denied
+Root cause: the service declares `foregroundServiceType="microphone|camera"`, and
+on Android 14 a service that declares a type may not call `startForeground()`
+without one. The old fallback called exactly that, threw again, and left the
+process in the "started a foreground service but never called startForeground"
+state — a guaranteed `RemoteServiceException` kill.
+Fix: `dataSync` added to the service type and permission, used whenever no
+capture type can be claimed (it needs no runtime permission). If even that
+fails the service stops itself instead of leaving the promise unanswered.
+
+### Verification
+- `node scripts/verify-native-fixes.mjs` → ALL CHECKS PASSED (24/24), including
+  ordering assertions (dismissal before extras are consumed) and APK assertions
+  (`foregroundServiceType=0xc1` = microphone|camera|dataSync, `0x2` =
+  mediaPlayback, dex contains `CallRingService`/`RING_START`/`DISMISS_CALL`).
+- `node scripts/verify-call-fixes.mjs` → ALL CHECKS PASSED (8/8) against the real
+  server and SQLite DB on 1.1.28.
+- APK: versionCode 38 / versionName 1.1.28, live APP_URL baked in, JS bundle
+  `index-CW8Vq6UR.js` identical to `web/dist`, no demo data.

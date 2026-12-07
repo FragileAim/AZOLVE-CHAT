@@ -102,21 +102,36 @@ public class CallForegroundService extends Service {
                 if (mic) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                 if (cam) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
                 if (types == 0) {
-                    /* Nothing to claim: run as a plain foreground service so the
-                       process still survives being backgrounded. */
-                    startForeground(NOTIFICATION_ID, n);
-                } else {
-                    startForeground(NOTIFICATION_ID, n, types);
+                    /* Nothing to claim. On Android 14 a service that declares a
+                       foregroundServiceType cannot call startForeground() with
+                       no type at all — it throws
+                       MissingForegroundServiceTypeException, and because the
+                       service was started with startForegroundService() the
+                       platform then kills the process with
+                       RemoteServiceException. That was the crash when a call
+                       started with both microphone and camera denied. dataSync
+                       needs no runtime permission, so it is a safe type to
+                       claim for the lifetime of the call. */
+                    types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC;
                 }
+                startForeground(NOTIFICATION_ID, n, types);
             } else {
                 startForeground(NOTIFICATION_ID, n);
             }
         } catch (Throwable t) {
             /* Android 14 throws if the type was not declared or the app was not
                visible when it started. Losing the service is bad but must never
-               take the call down with it. */
+               take the call down with it — and it must never leave the process
+               in the "started a foreground service but never called
+               startForeground" state, which is a guaranteed crash. */
             android.util.Log.w("AzolveCall", "startForeground failed: " + t.getMessage());
-            try { startForeground(NOTIFICATION_ID, n); } catch (Throwable ignored) { }
+            try {
+                startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } catch (Throwable t2) {
+                android.util.Log.w("AzolveCall", "startForeground retry failed: " + t2.getMessage());
+                running = false;
+                try { stopSelf(); } catch (Throwable ignored) { }
+            }
         }
         return START_NOT_STICKY;
     }

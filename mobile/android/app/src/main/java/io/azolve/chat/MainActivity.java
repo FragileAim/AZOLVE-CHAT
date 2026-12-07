@@ -231,7 +231,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.27");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.28");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -526,6 +526,15 @@ public class MainActivity extends Activity {
             enqueuePerms(ask.toArray(new String[0]), REQ_PERMS);
         }
 
+        /* A cold start caused by tapping Accept (or the body) of a call
+           notification. This has to run before callUrlFromIntent below, because
+           that method consumes openCall/callId so a rotation cannot replay a
+           finished call — and the old handleCallIntent was only wired to
+           onNewIntent, which a cold start never reaches. Between those two
+           things, the call notification was never cancelled when the app had
+           been closed. */
+        dismissCallNotification(getIntent());
+
         if (savedInstanceState != null) {
             web.restoreState(savedInstanceState);
         } else {
@@ -679,12 +688,9 @@ public class MainActivity extends Activity {
         if (callId == null || callId.length() == 0) return;
 
         /* Issue: pressing Accept left the ringing notification in the shade
-           forever. It is cancelled here, before anything else happens. */
-        try {
-            NotificationManager nm = getSystemService(NotificationManager.class);
-            if (nm != null) nm.cancel(AzolveMessagingService.callNotificationId(callId));
-        } catch (Throwable ignored) { }
-        IncomingCallActivity.finishIfShowing(callId);
+           forever, and the phone kept ringing. Both are torn down here, before
+           anything else happens. */
+        dismissCallNotification(intent);
 
         String fromId = intent.getStringExtra("fromId");
         String fromName = intent.getStringExtra("fromName");
@@ -724,6 +730,26 @@ public class MainActivity extends Activity {
 
         String url = callUrlFromIntent(intent);
         if (url != null && web != null) web.loadUrl(url);
+    }
+
+    /**
+     * Silence everything that belongs to a ringing call: the ringtone service,
+     * the notification and the native ring screen.
+     *
+     * <p>Called both from onNewIntent (app already running) and from onCreate
+     * (cold start from the Accept action), because those are two completely
+     * different code paths and only the first one used to clean up.
+     */
+    private void dismissCallNotification(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("openCall", false)) return;
+        String callId = intent.getStringExtra("callId");
+        if (callId == null || callId.length() == 0) return;
+        CallRingService.stopIfRinging(this, callId);
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.cancel(AzolveMessagingService.callNotificationId(callId));
+        } catch (Throwable ignored) { }
+        IncomingCallActivity.finishIfShowing(callId);
     }
 
     /** Handle a message notification tapped while the Activity is already alive. */
@@ -1288,6 +1314,13 @@ public class MainActivity extends Activity {
                     == PackageManager.PERMISSION_GRANTED;
             boolean cam = checkSelfPermission(Manifest.permission.CAMERA)
                     == PackageManager.PERMISSION_GRANTED;
+            /* If both were denied there is no capture type to claim. The
+               service then runs as a plain data-sync foreground service, which
+               needs no runtime permission, so the process still survives being
+               backgrounded and Android 14 does not throw
+               MissingForegroundServiceTypeException (which used to be an
+               uncaught RemoteServiceException crash a few seconds into the
+               call). */
             CallForegroundService.start(this, video && cam, peer, mic, video && cam);
         } else {
             CallForegroundService.stop(this);
@@ -1301,8 +1334,23 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) { /* page is gone */ }
     }
 
-    /** Run a snippet and read its result. Used to let the page claim a push. */
+    /**
+     * Run a snippet and read its result. Used to let the page claim a push.
+     *
+     * <p>WebView is single-threaded: every method has to be called from the
+     * thread the WebView was created on. Firebase delivers messages on its own
+     * worker thread, and calling evaluateJavascript from there threw
+     * "A WebView method was called on thread 'FirebaseMessaging'. All WebView
+     * methods must be called on the same thread", so the callback never ran and
+     * the push handler fell straight through to the system notification. That
+     * is why a call arriving in the open app produced both the in-app screen and
+     * a notification. Anything arriving off the main thread is re-posted here.
+     */
     public void evalJsWithResult(String js, ValueCallback<String> cb) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(() -> evalJsWithResult(js, cb));
+            return;
+        }
         try {
             if (web != null) web.evaluateJavascript(js, cb);
             else if (cb != null) cb.onReceiveValue("null");

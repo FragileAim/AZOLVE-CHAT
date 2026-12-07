@@ -28,13 +28,31 @@ public class CallActionReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context ctx, Intent intent) {
         if (intent == null) return;
-        if (!AzolveMessagingService.ACTION_DECLINE.equals(intent.getAction())) return;
-
+        final String action = intent.getAction();
         final String callId = intent.getStringExtra("callId");
         final String token = intent.getStringExtra("declineToken");
 
+        /* Swiping the call notification away, or accepting it, must silence the
+           ringtone as well. The ring lives in its own service so that an
+           unlocked phone keeps ringing, which means cancelling the notification
+           on its own used to leave the phone ringing at nobody. */
+        if (AzolveMessagingService.ACTION_DISMISS.equals(action)) {
+            CallRingService.stopIfRinging(ctx, callId);
+            if (callId != null) {
+                try {
+                    NotificationManager nm =
+                            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) nm.cancel(AzolveMessagingService.callNotificationId(callId));
+                } catch (Throwable ignored) { }
+            }
+            return;
+        }
+
+        if (!AzolveMessagingService.ACTION_DECLINE.equals(action)) return;
+
         /* Drop the ringing entry immediately; the network call can take a
            moment and the user has already made their choice. */
+        CallRingService.stopIfRinging(ctx, callId);
         if (callId != null) {
             try {
                 NotificationManager nm =

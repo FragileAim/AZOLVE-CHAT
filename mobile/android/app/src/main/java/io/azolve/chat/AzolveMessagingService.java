@@ -51,6 +51,8 @@ public class AzolveMessagingService extends FirebaseMessagingService {
 
     public static final String ACTION_DECLINE = "io.azolve.chat.DECLINE_CALL";
     public static final String ACTION_ACCEPT = "io.azolve.chat.ACCEPT_CALL";
+    /** Swiping the call notification away also silences the ring. */
+    public static final String ACTION_DISMISS = "io.azolve.chat.DISMISS_CALL";
 
     /**
      * How long the page gets to answer "yes, I claimed this call" before the OS
@@ -192,6 +194,11 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         boolean callOver = "call_ended".equals(kind) || "call_cancelled".equals(kind)
                 || "call_missed".equals(kind) || "call_declined".equals(kind);
         if (callOver) {
+            /* Silence the ringtone first: the ring service is what keeps the
+               phone ringing on an unlocked screen, and it is independent of the
+               notification, so cancelling the notification alone left the phone
+               ringing at a call that was already over. */
+            CallRingService.stopIfRinging(this, callId);
             if (callId != null) {
                 try {
                     NotificationManager nm = getSystemService(NotificationManager.class);
@@ -224,24 +231,55 @@ public class AzolveMessagingService extends FirebaseMessagingService {
            came back, which is why a foreground app got both screens. */
         MainActivity act = MainActivity.current;
         if (act != null && MainActivity.isForeground) {
-            final boolean[] answered = {false};
-            act.evalJsWithResult(nativeCallJs(callId, fromId, fromName, type, declineToken, conversationId),
-                    value -> {
-                        answered[0] = true;
-                        /* "true" means the page mounted its own call stage. */
-                        if (!"true".equals(value)) {
-                            show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS, callId, true,
-                                    fromId, type, fromName, declineToken, conversationId);
-                        }
-                    });
-            handler.postDelayed(() -> {
-                if (answered[0]) return;
-                /* The WebView never answered: frozen JS, a crashed bundle, a
-                   signed-out session. A call must never be lost because the
-                   page was asleep, so the OS takes over. */
-                show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS, callId, true,
-                        fromId, type, fromName, declineToken, conversationId);
-            }, FOREGROUND_GRACE_MS);
+            /* onMessageReceived runs on a Firebase worker thread. WebView
+               methods are single-threaded and may only be touched from the
+               thread that created them, so the old direct call threw
+               "A WebView method was called on thread 'FirebaseMessaging'"
+               inside evaluateJavascript, the callback never ran, and the
+               system notification fired immediately on top of the in-app call
+               screen. Everything below is posted to the main thread. */
+            handler.post(() -> {
+                final boolean[] answered = {false};
+                try {
+                    act.evalJsWithResult(
+                            nativeCallJs(callId, fromId, fromName, type, declineToken, conversationId),
+                            value -> {
+                                answered[0] = true;
+                                /* "true" means the page mounted its own call stage. */
+                                if ("true".equals(value)) {
+                                    /* The page owns the call now: make sure no
+                                       ringing notification or ringtone is left
+                                       over from an earlier delivery of the same
+                                       call. */
+                                    CallRingService.stopIfRinging(
+                                            AzolveMessagingService.this, callId);
+                                    try {
+                                        NotificationManager nm =
+                                                getSystemService(NotificationManager.class);
+                                        if (nm != null) nm.cancel(callNotificationId(callId));
+                                    } catch (Throwable ignored) { }
+                                } else {
+                                    show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS,
+                                            callId, true, fromId, type, fromName, declineToken,
+                                            conversationId);
+                                }
+                            });
+                } catch (Throwable t) {
+                    android.util.Log.w("AzolvePush", "call hand-off failed: " + t.getMessage());
+                    answered[0] = true;
+                    show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS,
+                            callId, true, fromId, type, fromName, declineToken, conversationId);
+                    return;
+                }
+                handler.postDelayed(() -> {
+                    if (answered[0]) return;
+                    /* The WebView never answered: frozen JS, a crashed bundle, a
+                       signed-out session. A call must never be lost because the
+                       page was asleep, so the OS takes over. */
+                    show(AzolveMessagingService.this, fTitle, fBody, CHANNEL_CALLS,
+                            callId, true, fromId, type, fromName, declineToken, conversationId);
+                }, FOREGROUND_GRACE_MS);
+            });
             return;
         }
 
@@ -355,7 +393,11 @@ public class AzolveMessagingService extends FirebaseMessagingService {
 
         if (isCall) {
             b.setCategory(Notification.CATEGORY_CALL);
-            b.setOngoing(true);
+            /* Not ongoing any more. An ongoing notification cannot be swiped
+               away, which is why a call notification that was never cancelled
+               (app killed, accept path missed) sat in the shade forever. It is
+               swipeable now, and swiping it silences the ring. */
+            b.setOngoing(false);
             b.setPriority(Notification.PRIORITY_MAX);
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 /* Pre-O there is no channel, so the ring has to be set here. */
@@ -412,11 +454,32 @@ public class AzolveMessagingService extends FirebaseMessagingService {
            declines on the native ring screen. Anything else keeps a unique id
            so two messages never overwrite each other. */
         int id = (isCall && callId != null) ? callId.hashCode() : reqCode;
+
+        if (isCall && callId != null) {
+            /* Swiping the call away is a dismissal: stop the ring with it. */
+            Intent dismiss = new Intent(ctx, CallActionReceiver.class);
+            dismiss.setAction(ACTION_DISMISS);
+            dismiss.putExtra("callId", callId);
+            b.setDeleteIntent(PendingIntent.getBroadcast(ctx, reqCode + 4, dismiss, flags));
+        }
+
+        Notification built = null;
         try {
-            nm.notify(id, b.build());
+            built = b.build();
+            nm.notify(id, built);
             if (!isCall) postGroupSummary(ctx, nm, flags);
         } catch (Throwable t) {
             android.util.Log.w("AzolvePush", "could not post notification: " + t.getMessage());
+        }
+
+        /* A notification channel plays its sound once and cannot loop, and a
+           full-screen intent is only launched on a locked screen. The ring
+           service is what makes an unlocked phone ring for the whole 45 s.
+           The notification is handed over as well so the service can promote
+           itself to a foreground service if Android refuses a background
+           service start. */
+        if (isCall && callId != null) {
+            CallRingService.start(ctx, callId, built, id);
         }
     }
 

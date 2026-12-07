@@ -210,7 +210,13 @@ public class IncomingCallActivity extends Activity {
 
         /* The ringtone and the vibration are the whole point of this screen.
            startRinging() existed but was never called, so the only sound was
-           the notification's single blip and the phone never vibrated. */
+           the notification's single blip and the phone never vibrated.
+
+           The ring service is what keeps an unlocked phone ringing. On a locked
+           phone Android launches this screen instead, so the service is stopped
+           here and this screen becomes the single source of the ringtone --
+           otherwise both would play at once. */
+        CallRingService.stopIfRinging(this, callId);
         startRinging();
 
         handler.removeCallbacks(timeout);
@@ -232,6 +238,9 @@ public class IncomingCallActivity extends Activity {
         handler.removeCallbacks(timeout);
         handler.removeCallbacks(poll);
         stopRinging();
+        /* Belt and braces: if the screen dies without an explicit accept or
+           decline, the ring must not outlive it. */
+        CallRingService.stopIfRinging(this, callId);
         if (current == this) current = null;
         super.onDestroy();
     }

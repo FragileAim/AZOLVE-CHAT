@@ -16,6 +16,13 @@
          its microphone the moment the app is backgrounded. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <!-- Used when a call starts with neither microphone nor camera granted: a
+         service that declares a type may not call startForeground() without
+         one, and dataSync needs no runtime permission. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- The ring service only falls back to a foreground service when Android
+         refuses a plain background service start. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -114,7 +121,17 @@
         <service
             android:name=".CallForegroundService"
             android:exported="false"
-            android:foregroundServiceType="microphone|camera" />
+            android:foregroundServiceType="microphone|camera|dataSync" />
+
+        <!-- Loops the ringtone and the vibration for the whole ring window.
+             A notification channel plays its sound once and a full-screen
+             intent is only launched on a locked screen, so an unlocked phone
+             had no way to ring. Not a foreground service on purpose: that would
+             make the call notification unswipeable. -->
+        <service
+            android:name=".CallRingService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
