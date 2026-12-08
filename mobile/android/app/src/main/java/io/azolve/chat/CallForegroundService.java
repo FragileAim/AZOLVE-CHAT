@@ -8,8 +8,12 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.SystemClock;
 
 /**
  * Keeps the process alive for the whole of a call.
@@ -40,6 +44,9 @@ public class CallForegroundService extends Service {
 
     /** True while a call is being kept alive. Read by MainActivity.onPause. */
     public static volatile boolean running;
+
+    /** When the call connected, so the notification can tick up a live timer. */
+    private long startedAt;
 
     public static void start(Context ctx, boolean video, String peer) {
         start(ctx, video, peer, true, video);
@@ -94,6 +101,7 @@ public class CallForegroundService extends Service {
         running = true;
 
         ensureChannel();
+        if (startedAt == 0) startedAt = SystemClock.elapsedRealtime();
         Notification n = build(peer, video);
 
         try {
@@ -153,6 +161,7 @@ public class CallForegroundService extends Service {
         ch.setShowBadge(false);
         ch.setSound(null, null);
         ch.enableVibration(false);
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ch);
     }
 
@@ -172,12 +181,28 @@ public class CallForegroundService extends Service {
                 : new Notification.Builder(this);
         b.setContentTitle(title)
                 .setContentText("Tap to return to the call")
-                .setSmallIcon(R.drawable.ic_notification)
+                .setSmallIcon(R.drawable.ic_notification_call)
+                .setColor(AzolveMessagingService.BRAND)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setShowWhen(false)
-                .setCategory(Notification.CATEGORY_CALL);
+                .setCategory(Notification.CATEGORY_CALL)
+                /* A live call timer. The old row said "Call in progress" with no
+                   sense of how long, and no way to tell a stuck call from a
+                   real one. */
+                .setWhen(startedAt == 0 ? System.currentTimeMillis() : startedAt)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setSubText(video ? "Video call \u00b7 ongoing" : "Voice call \u00b7 ongoing");
+
+        Bitmap mark = AzolveMessagingService.largeIcon(this);
+        if (mark != null) b.setLargeIcon(mark);
+
+        /* One tap target that says what it does, instead of relying on the user
+           guessing that the body is tappable. */
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_action_open), "Return to call", pi).build());
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) b.setVisibility(Notification.VISIBILITY_PUBLIC);
         return b.build();
     }

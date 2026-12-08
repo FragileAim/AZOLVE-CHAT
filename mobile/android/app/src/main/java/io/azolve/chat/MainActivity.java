@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.30");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.31");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }

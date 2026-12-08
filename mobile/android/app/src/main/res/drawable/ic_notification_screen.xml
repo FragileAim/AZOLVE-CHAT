@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!--
+      Screen sharing. A monitor drawn as an outline (outer shape with an inner
+      hole, evenOdd) plus a stand, so it is unmistakably a display and not the
+      cast/wifi glyph that means something else on Android.
+    -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4.2,4.2h15.6a2.6,2.6 0,0 1,2.6 2.6v8.4a2.6,2.6 0,0 1,-2.6 2.6h-15.6a2.6,2.6 0,0 1,-2.6 -2.6v-8.4a2.6,2.6 0,0 1,2.6 -2.6zM4.6,6.6v8.4h14.8v-8.4z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.6,19.4h6.8a0.9,0.9 0,0 1,0 1.8h-6.8a0.9,0.9 0,0 1,0 -1.8z" />
+</vector>

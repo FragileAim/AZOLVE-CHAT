@@ -109,9 +109,12 @@ ok('video calls start on speaker, voice calls on the earpiece',
   has(stage, 'const [speaker, setSpeaker] = useState(video);'));
 
 console.log('\n== version ==');
-ok('package.json is 1.1.30', pkg.version === '1.1.30');
-ok('gradle versionCode 40', /versionCode 40/.test(gradle));
-ok('gradle versionName 1.1.30', /versionName "1\.1\.30"/.test(gradle));
+/* Derived, so this suite keeps passing across releases: what matters is that
+   gradle agrees with package.json, not that any particular number is used. */
+const VERSION = pkg.version;
+const CODE = String(Number(VERSION.split('.')[2]) + 10);
+ok(`gradle versionCode ${CODE}`, new RegExp(`versionCode\\s+${CODE}\\b`).test(gradle));
+ok(`gradle versionName ${VERSION}`, gradle.includes(`versionName "${VERSION}"`));
 
 /* ------------------------------- APK checks ------------------------------- */
 const apkArg = process.argv[2];
@@ -120,8 +123,8 @@ if (apk) {
   console.log('\n== APK ==');
   const AAPT = '/workspace/android-sdk/build-tools/34.0.0/aapt2';
   const badging = execFileSync(AAPT, ['dump', 'badging', apk], { encoding: 'utf8' });
-  ok('APK is versionCode 40', /versionCode='40'/.test(badging));
-  ok('APK is versionName 1.1.30', /versionName='1\.1\.30'/.test(badging));
+  ok(`APK is versionCode ${CODE}`, badging.includes(`versionCode='${CODE}'`));
+  ok(`APK is versionName ${VERSION}`, badging.includes(`versionName='${VERSION}'`));
 
   const dex = execFileSync('bash', ['-lc',
     `cd $(mktemp -d) && unzip -o -q "${apk}" 'classes*.dex' && cat classes*.dex`],

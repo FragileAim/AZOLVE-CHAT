@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 
@@ -125,6 +127,7 @@ public class ScreenShareService extends Service {
         ch.setShowBadge(false);
         ch.setSound(null, null);
         ch.enableVibration(false);
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ch);
     }
 
@@ -140,11 +143,19 @@ public class ScreenShareService extends Service {
                 : new Notification.Builder(this);
         b.setContentTitle("Sharing your screen")
                 .setContentText("Tap to return to the call")
-                .setSmallIcon(R.drawable.ic_notification)
+                .setSmallIcon(R.drawable.ic_notification_screen)
+                .setColor(AzolveMessagingService.BRAND)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setShowWhen(false);
+                .setShowWhen(false)
+                .setSubText("Screen sharing \u00b7 live");
+
+        Bitmap mark = AzolveMessagingService.largeIcon(this);
+        if (mark != null) b.setLargeIcon(mark);
+
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_action_open), "Return to call", pi).build());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             b.setVisibility(Notification.VISIBILITY_PUBLIC);
         }

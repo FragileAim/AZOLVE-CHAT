@@ -4,13 +4,20 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <!--
-      The status-bar icon. Android masks the small icon to a single colour, so
-      this is a solid white silhouette of the AZOLVE chat bubble. Using
-      android.R.drawable.sym_action_call showed a generic system phone handset
-      instead of the product mark, which is what the "generic Android icon"
-      report was about.
+      The status-bar mark: the AZOLVE "A".
+
+      The previous icon was a chat bubble containing three 1.4dp dots. Android
+      draws the small icon at 18dp, so those dots collapsed into a grey smear
+      and the bubble read as an anonymous speech balloon - every messaging app
+      has one.
+
+      This is the launcher's mark: a solid triangle with a wide V notch cut from
+      the bottom edge. The notch is what makes it read as an "A" rather than a
+      plain triangle, and it is the only interior detail, so nothing is lost
+      when the system shrinks it. Android tints the small icon itself; the fill
+      colour is only a fallback.
     -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M12,2.4C6.6,2.4 2.3,6.1 2.3,10.7c0,2.6 1.4,4.9 3.7,6.4l-0.9,3.6c-0.1,0.5 0.4,0.9 0.9,0.6l4.2,-2.3c0.6,0.1 1.2,0.1 1.8,0.1c5.4,0 9.7,-3.7 9.7,-8.3S17.4,2.4 12,2.4zM8.2,12.1c-0.8,0 -1.4,-0.6 -1.4,-1.4s0.6,-1.4 1.4,-1.4s1.4,0.6 1.4,1.4S9,12.1 8.2,12.1zM12,12.1c-0.8,0 -1.4,-0.6 -1.4,-1.4s0.6,-1.4 1.4,-1.4s1.4,0.6 1.4,1.4S12.8,12.1 12,12.1zM15.8,12.1c-0.8,0 -1.4,-0.6 -1.4,-1.4s0.6,-1.4 1.4,-1.4s1.4,0.6 1.4,1.4S16.6,12.1 15.8,12.1z" />
+        android:pathData="M12,2.4 L22,21.6 L15.0,21.6 L12,12.0 L9.0,21.6 L2,21.6 Z" />
 </vector>

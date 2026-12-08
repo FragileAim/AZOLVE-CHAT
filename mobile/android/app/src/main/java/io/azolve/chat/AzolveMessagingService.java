@@ -6,6 +6,9 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.graphics.Color;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
@@ -94,7 +97,7 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         calls.setBypassDnd(true);
         calls.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         calls.setShowBadge(true);
-        calls.setLightColor(Color.parseColor("#2B50FF"));
+        calls.setLightColor(BRAND);
         calls.enableLights(true);
 
         /* The actual ringtone. A call that arrives with the default "ping" is a
@@ -114,6 +117,10 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 CHANNEL_MESSAGES, "Messages", NotificationManager.IMPORTANCE_DEFAULT);
         msgs.setDescription("New messages and mentions");
         msgs.enableVibration(true);
+        msgs.setShowBadge(true);
+        msgs.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+        msgs.setLightColor(BRAND);
+        msgs.enableLights(true);
         nm.createNotificationChannel(msgs);
     }
 
@@ -307,6 +314,25 @@ public class AzolveMessagingService extends FirebaseMessagingService {
         return org.json.JSONObject.quote(s == null ? "" : s);
     }
 
+    /* The product mark, decoded once. Every notification in the shade used to
+       show only the small icon, which Android renders as a flat white glyph on
+       a grey tile - so AZOLVE rows looked like a system alert rather than an
+       app. A large icon is what makes the row look finished. */
+    private static Bitmap largeIcon;
+
+    static Bitmap largeIcon(Context ctx) {
+        if (largeIcon != null && !largeIcon.isRecycled()) return largeIcon;
+        try {
+            largeIcon = BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_notification_large);
+        } catch (Throwable t) {
+            largeIcon = null;
+        }
+        return largeIcon;
+    }
+
+    /** Brand blue, sampled from the launcher gradient. */
+    static final int BRAND = 0xFF5B6CFA;
+
     /** Draws the notification. Also used by MainActivity for a cold-start push. */
     static void show(Context ctx, String title, String body, String channel,
                      String callId, boolean isCall) {
@@ -375,20 +401,34 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 ? new Notification.Builder(ctx, channel)
                 : new Notification.Builder(ctx);
 
+        /* Two different marks: a handset for calls, a bubble for messages, and
+           the A monogram for everything else. One shared glyph meant a call and
+           a chat looked identical in the status bar. */
+        int smallIcon = isCall
+                ? R.drawable.ic_notification_call
+                : R.drawable.ic_notification_message;
+
         b.setContentTitle(title)
                 .setContentText(body)
-                /* The product mark, not android.R.drawable.sym_action_call.
-                   The system drawable was the generic handset every app gets,
-                   which is the "generic Android icon" report. */
-                .setSmallIcon(R.drawable.ic_notification)
-                .setColor(0xFF2B50FF)
+                .setSmallIcon(smallIcon)
+                .setColor(BRAND)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
 
-        if (body != null && body.length() > 40
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-            b.setStyle(new Notification.BigTextStyle().bigText(body));
+        Bitmap mark = largeIcon(ctx);
+        if (mark != null) b.setLargeIcon(mark);
+
+        /* A call says what kind of call it is; a message says who it is from.
+           The subtext sits above the title and is the first thing read. */
+        if (isCall) {
+            b.setSubText("video".equalsIgnoreCase(callType) ? "Incoming video call" : "Incoming voice call");
+        } else if (fromName != null && fromName.length() > 0) {
+            b.setSubText(fromName);
+        }
+
+        if (body != null && body.length() > 40) {
+            b.setStyle(new Notification.BigTextStyle().bigText(body).setSummaryText(title));
         }
 
         if (isCall) {
@@ -428,7 +468,7 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 PendingIntent acceptPi = PendingIntent.getActivity(
                         ctx, reqCode + 2, accept, flags);
                 b.addAction(new Notification.Action.Builder(
-                        android.R.drawable.sym_action_call, "Accept", acceptPi).build());
+                        Icon.createWithResource(ctx, R.drawable.ic_action_accept), "Accept", acceptPi).build());
 
                 /* Decline is always offered. When the payload carries no token
                    the receiver falls back to the callId plus this device's FCM
@@ -440,13 +480,18 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 PendingIntent declinePi = PendingIntent.getBroadcast(
                         ctx, reqCode + 3, decline, flags);
                 b.addAction(new Notification.Action.Builder(
-                        android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi).build());
+                        Icon.createWithResource(ctx, R.drawable.ic_action_decline), "Decline", declinePi).build());
             }
         } else {
             b.setCategory(Notification.CATEGORY_MESSAGE);
             /* Every message stacks under one heading instead of filling the
                shade with a separate row per message. */
             b.setGroup(GROUP_MESSAGES);
+            b.setOnlyAlertOnce(false);
+            /* An "Open chat" action, so a message can be read without hunting
+               for the right row in the shade. */
+            b.addAction(new Notification.Action.Builder(
+                    Icon.createWithResource(ctx, R.drawable.ic_action_open), "Open chat", pi).build());
         }
 
         /* A call notification gets a stable id derived from the callId so that
@@ -495,12 +540,14 @@ public class AzolveMessagingService extends FirebaseMessagingService {
             sb.setContentTitle("AZOLVE CHAT")
                     .setContentText("New messages")
                     .setSmallIcon(R.drawable.ic_notification)
-                    .setColor(0xFF2B50FF)
+                    .setColor(BRAND)
                     .setAutoCancel(true)
                     .setContentIntent(pi)
                     .setGroup(GROUP_MESSAGES)
                     .setGroupSummary(true)
                     .setCategory(Notification.CATEGORY_MESSAGE);
+            Bitmap mark = largeIcon(ctx);
+            if (mark != null) sb.setLargeIcon(mark);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 /* Only the children should buzz; the summary stays silent. */
                 sb.setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN);
@@ -536,13 +583,21 @@ public class AzolveMessagingService extends FirebaseMessagingService {
                 : new Notification.Builder(ctx);
         b.setContentTitle(title == null || title.length() == 0 ? "Missed call" : title)
                 .setContentText(body == null ? "" : body)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setColor(0xFF2B50FF)
+                .setSmallIcon(R.drawable.ic_notification_call)
+                .setColor(BRAND)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .setCategory(Notification.CATEGORY_MISSED_CALL)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .setGroup(GROUP_MESSAGES);
+                .setGroup(GROUP_MESSAGES)
+                .setSubText("Missed call");
+        Bitmap mark = largeIcon(ctx);
+        if (mark != null) b.setLargeIcon(mark);
+        if (body != null && body.length() > 40) {
+            b.setStyle(new Notification.BigTextStyle().bigText(body));
+        }
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(ctx, R.drawable.ic_action_open), "Open chat", pi).build());
         try {
             nm.notify(callNotificationId(callId), b.build());
         } catch (Throwable ignored) { }

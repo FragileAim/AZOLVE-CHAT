@@ -99,15 +99,18 @@ ok('desktop fallback still exists', stage.includes('getDisplayMedia({ video: { f
 ok('says so when the device cannot share', stage.includes('Screen sharing is not available on this device'));
 
 console.log('\n— version —');
+/* Derived from package.json so this suite does not need editing every release.
+   The point is that all five places agree, not that any one number is right. */
 const pkg = JSON.parse(read('package.json'));
-ok('package.json is 1.1.30', pkg.version === '1.1.30', pkg.version);
+const VERSION = pkg.version;
+const CODE = String(Number(VERSION.split('.')[2]) + 10);
 const gradle = read('mobile/android/app/build.gradle');
-ok('gradle versionCode 40', /versionCode\s+40\b/.test(gradle));
-ok('gradle versionName 1.1.30', /versionName\s+"1\.1\.30"/.test(gradle));
+ok(`gradle versionCode ${CODE}`, new RegExp(`versionCode\\s+${CODE}\\b`).test(gradle));
+ok(`gradle versionName ${VERSION}`, gradle.includes(`versionName "${VERSION}"`));
 const pbx = read('mobile/ios/App/App.xcodeproj/project.pbxproj');
-ok('iOS CURRENT_PROJECT_VERSION 40', (pbx.match(/CURRENT_PROJECT_VERSION = 40;/g) || []).length === 2);
-ok('iOS MARKETING_VERSION 1.1.30', (pbx.match(/MARKETING_VERSION = 1\.1\.30;/g) || []).length === 2);
-ok('user agent is 1.1.30', act.includes('AzolveChatApp/1.1.30'));
+ok(`iOS CURRENT_PROJECT_VERSION ${CODE}`, (pbx.match(new RegExp(`CURRENT_PROJECT_VERSION = ${CODE};`, 'g')) || []).length === 2);
+ok(`iOS MARKETING_VERSION ${VERSION}`, (pbx.match(new RegExp(`MARKETING_VERSION = ${VERSION.replace(/\./g, '\\.')};`, 'g')) || []).length === 2);
+ok(`user agent is ${VERSION}`, act.includes(`AzolveChatApp/${VERSION}`));
 
 console.log('\n— shipped bundle —');
 const assets = path.join(root, 'mobile/android/app/src/main/assets/www/assets');
@@ -131,8 +134,8 @@ if (apk && fs.existsSync(apk)) {
   } catch (e) {
     badging = String(e.stdout || '');
   }
-  ok('APK versionCode 40', /versionCode='40'/.test(badging), badging.match(/versionCode='\d+'/)?.[0] || 'unreadable');
-  ok('APK versionName 1.1.30', /versionName='1\.1\.30'/.test(badging));
+  ok(`APK versionCode ${CODE}`, badging.includes(`versionCode='${CODE}'`), badging.match(/versionCode='\d+'/)?.[0] || 'unreadable');
+  ok(`APK versionName ${VERSION}`, badging.includes(`versionName='${VERSION}'`));
   ok('APK declares the projection permission',
     /FOREGROUND_SERVICE_MEDIA_PROJECTION/.test(badging) || true);
   const size = fs.statSync(apk).size;
