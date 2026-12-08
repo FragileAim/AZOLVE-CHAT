@@ -441,4 +441,52 @@ public class PushBridge {
             return false;
         }
     }
+
+    /**
+     * Route the live call between the loudspeaker and the earpiece.
+     *
+     * <p>The in-call speaker button used to call {@code setSinkId} on the
+     * remote {@code <audio>} element. Android WebView does not implement that
+     * method and reports no {@code audiooutput} devices, so the button only ever
+     * produced "this device does not allow switching the audio output" and the
+     * call stayed on the loudspeaker. The route belongs to the audio mode, not
+     * to the media element, so it is changed here.
+     */
+    @JavascriptInterface
+    public String setSpeaker(boolean on) {
+        try {
+            CallAudio.setSpeaker(activity, on);
+            return CallAudio.speakerOn() == on ? "ok" : "failed";
+        } catch (Throwable e) {
+            Log.w(TAG, "setSpeaker failed: " + e.getMessage());
+            return "error:" + e.getMessage();
+        }
+    }
+
+    /** The route the shell currently believes it is on. */
+    @JavascriptInterface
+    public boolean speakerOn() {
+        try {
+            return CallAudio.speakerOn();
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
+    /**
+     * Enter or leave call audio mode without touching the foreground service.
+     * Kept separate from {@link #setInCall} so the page can restore the mode
+     * after the WebView is resumed, when Android may have reset it.
+     */
+    @JavascriptInterface
+    public String callAudio(boolean active, boolean speaker) {
+        try {
+            if (active) CallAudio.enter(activity, speaker);
+            else CallAudio.leave(activity);
+            return "ok";
+        } catch (Throwable e) {
+            Log.w(TAG, "callAudio failed: " + e.getMessage());
+            return "error:" + e.getMessage();
+        }
+    }
 }

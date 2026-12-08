@@ -45,6 +45,53 @@ export function openExternal(url) {
   return true;
 }
 
+/* ---------------------------------------------------------------------------
+   Call audio route
+   ---------------------------------------------------------------------------
+   JavaScript cannot move a live call between the loudspeaker and the earpiece
+   on Android: `setSinkId` is not implemented in WebView and `enumerateDevices`
+   reports no audio outputs at all. The route is a property of the device audio
+   mode, so it is changed in the shell and read back here. In a plain browser
+   every function below reports "not available" and the caller falls back to
+   `setSinkId`.
+--------------------------------------------------------------------------- */
+
+/** True when the shell can change the call audio route. */
+export function nativeSpeakerAvailable() {
+  const b = bridge();
+  return !!(b && typeof b.setSpeaker === 'function');
+}
+
+/**
+ * Route the call to the loudspeaker (`on`) or the earpiece (`!on`).
+ * @returns {boolean|null} true when the shell accepted the change, false when
+ *   it refused, null when there is no shell to ask.
+ */
+export function setNativeSpeaker(on) {
+  const b = bridge();
+  if (!b || typeof b.setSpeaker !== 'function') return null;
+  try {
+    const r = b.setSpeaker(!!on);
+    if (r === 'ok') return true;
+    if (r === 'failed') return false;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Enter or leave call audio mode (communication mode + audio focus). */
+export function setNativeCallAudio(active, speaker = true) {
+  const b = bridge();
+  if (!b || typeof b.callAudio !== 'function') return false;
+  try {
+    b.callAudio(!!active, !!speaker);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** A Google Maps link for a shared location, which opens in the Maps app. */
 export function mapsUrl(lat, lng) {
   return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;

@@ -134,3 +134,67 @@ fails the service stops itself instead of leaving the promise unanswered.
   server and SQLite DB on 1.1.28.
 - APK: versionCode 38 / versionName 1.1.28, live APP_URL baked in, JS bundle
   `index-CW8Vq6UR.js` identical to `web/dist`, no demo data.
+
+## Release 1.1.29 — three in-call control defects
+
+### 1. Live translation stays on after the toggle is switched off
+- [x] Root cause: `onCaption` / `onCaptionAck` call `addCaption` with no `liveOn`
+      gate, so the peer's captions keep rendering and `speakLine` keeps reading
+      them aloud after the user turns translation off. The caption card also
+      keeps showing `lastCap`.
+- [x] Add a `liveOnRef` so the socket handlers (which are bound once) see the
+      current toggle state.
+- [x] Gate `onCaption`, `onCaptionAck`, `addCaption` and `capLine` on `liveOn`.
+- [x] Single `toggleLive()` that stops the engine immediately, clears the live
+      line and the spoken queue.
+
+### 2. No camera switch during video calls
+- [x] Root cause: `flipCamera` exists but is only reachable from the options
+      sheet; the dock camera button is wired to `toggleCam` for video calls.
+- [x] Add a dedicated flip button to the dock for video calls.
+- [x] Harden `flipCamera`: `applyConstraints` first, `enumerateDevices` fallback,
+      guard a null stream, keep `camOn` true, update the local preview.
+
+### 3. Speaker button never routes to the earpiece
+- [x] Root cause: `toggleSpeaker` only uses `HTMLMediaElement.setSinkId`, which
+      Android WebView does not implement and which exposes no `audiooutput`
+      devices anyway — so the button only ever produced an error toast.
+- [x] New native `CallAudio` helper: `MODE_IN_COMMUNICATION`, audio focus,
+      `setSpeakerphoneOn(boolean)`, reset on call end.
+- [x] `PushBridge.setSpeaker(boolean)` / `speakerOn()` JS interface.
+- [x] `MainActivity.setInCall` enters/leaves call audio mode.
+- [x] `native.js` `setNativeSpeaker`; `CallStage` prefers native, falls back to
+      `setSinkId`, then to an honest message.
+
+### Ship
+- [x] Bump to 1.1.29 / versionCode 39 (package.json, build.gradle, pbxproj).
+- [x] `scripts/verify-call-controls.mjs` static + APK assertions.
+- [x] Build APK with live APP_URL, verify bundle and version.
+- [x] Commit, push, poll Render for 1.1.29, deliver APK + iOS zip.
+
+### Result — 1.1.29
+- `node scripts/verify-call-controls.mjs outputs/AZOLVE-CHAT-1.1.29.apk`
+  -> ALL CHECKS PASSED (44/44), including APK versionCode 39 / 1.1.29, the
+  dex symbols `CallAudio`/`setSpeaker`/`callAudio`, and the shipped JS bundle
+  containing the live-translation gate, the camera switch and the native
+  speaker call.
+- `scripts/verify-native-fixes.mjs` -> ALL CHECKS PASSED (the 1.1.28 ring,
+  dismiss and foreground-service fixes are all still in the APK).
+- `BASE=http://127.0.0.1:3000 node scripts/verify-call-fixes.mjs` ->
+  ALL CHECKS PASSED (8/8) against the real server and SQLite DB.
+- APK cert SHA-256 `d323377c...e31` unchanged, so 1.1.29 upgrades in place.
+- Root causes, for the record:
+  1. `onCaption`/`onCaptionAck` were bound once and called `addCaption`
+     unconditionally, so the peer's captions kept rendering and being spoken
+     after the toggle went off; the card also kept the last line. Now a
+     `liveOnRef` gates every path and `toggleLive` stops the recogniser, the
+     voice and the card in one action.
+  2. `flipCamera` only existed inside the options sheet; the dock button was
+     wired to `toggleCam`. A dedicated dock button now flips, using
+     `applyConstraints` -> opposite `facingMode` -> different `deviceId`, and
+     swaps the track with `replaceTrack` so the call is not renegotiated.
+  3. `toggleSpeaker` relied on `setSinkId`, which Android WebView does not
+     implement and which exposes no audio outputs. New native `CallAudio`
+     puts the device in `MODE_IN_COMMUNICATION`, takes audio focus and calls
+     `setSpeakerphoneOn`, exposed through `PushBridge.setSpeaker`; the mode is
+     reset when the call ends or the activity is destroyed.

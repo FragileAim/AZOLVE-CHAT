@@ -3130,3 +3130,14 @@ button.file-card, button.loc-card {
   appearance: none;
 }
 button.file-card:active, button.loc-card:active { opacity: .82; }
+
+/* A video call has one more control than a voice call (the camera switch).
+   Six 56px buttons do not fit the dock on a 360px phone, so the whole row
+   shrinks together instead of overflowing or wrapping. */
+.ux-call-dock.many { padding: 0 8px; }
+.ux-call-dock.many .ux-call-btn { width: 48px; height: 48px; }
+.ux-call-dock.many .ux-call-btn svg { width: 20px; height: 20px; }
+@media (max-width: 340px) {
+  .ux-call-dock.many { padding: 0 4px; }
+  .ux-call-dock.many .ux-call-btn { width: 44px; height: 44px; }
+}

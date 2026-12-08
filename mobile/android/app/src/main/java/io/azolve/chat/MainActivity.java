@@ -231,7 +231,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.28");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.29");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -1288,6 +1288,9 @@ public class MainActivity extends Activity {
         if (web != null) web.removeCallbacks(blankCheck);
         if (tts != null) { tts.shutdown(); tts = null; }
         if (CallForegroundService.running) CallForegroundService.stop(this);
+        /* Never leave the device in communication mode: it routes every later
+           notification and video to the earpiece at call volume. */
+        CallAudio.leave(this);
         inCall = false;
         if (web != null) {
             web.loadUrl("about:blank");
@@ -1322,8 +1325,13 @@ public class MainActivity extends Activity {
                uncaught RemoteServiceException crash a few seconds into the
                call). */
             CallForegroundService.start(this, video && cam, peer, mic, video && cam);
+            /* Video calls start on the loudspeaker, voice calls on the
+               earpiece — the same defaults a phone dialler uses. The page
+               re-asserts the route whenever the button is tapped. */
+            CallAudio.enter(this, video);
         } else {
             CallForegroundService.stop(this);
+            CallAudio.leave(this);
         }
     }
 

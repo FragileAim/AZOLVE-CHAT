@@ -27,6 +27,7 @@ const liveReasonText = (code, detail) =>
 
 
 import { setNativeInCall } from '../lib/fcm.js';
+import { setNativeSpeaker, setNativeCallAudio, nativeSpeakerAvailable } from '../lib/native.js';
 
 /* Fallback only — the authoritative list comes from /api/rtc/config so TURN
    credentials can be rotated server-side without a rebuild. */
@@ -86,7 +87,10 @@ function CallStageInner({ call, onClose, onRedial }) {
   const [seconds, setSeconds] = useState(0);
   const [muted, setMuted] = useState(false);
   const [camOn, setCamOn] = useState(video);
-  const [speaker, setSpeaker] = useState(true);
+  /* Video calls start on the loudspeaker, voice calls on the earpiece - the
+     same defaults a phone dialler uses. The shell is told this route when the
+     call connects, so the button and the real output never disagree. */
+  const [speaker, setSpeaker] = useState(video);
   const [sharing, setSharing] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [showCaptions, setShowCaptions] = useState(false);
@@ -133,6 +137,12 @@ function CallStageInner({ call, onClose, onRedial }) {
   const initiatorRef = useRef(false);
   const restartRef = useRef(0);
   const liveRef = useRef(null);
+  /* The socket listeners are bound once, in an effect that does not depend on
+     `liveOn`. Reading the state variable inside them would capture the value
+     from the render that bound them — always `true` — so incoming captions
+     kept being shown and read aloud after the toggle was switched off. A ref
+     is always current, so the gate actually closes. */
+  const liveOnRef = useRef(true);
   const autoSpeakRef = useRef(true);
   const speakingRef = useRef(false);
   /* Lines the peer has just said, normalised, with the time we heard them.
@@ -188,6 +198,10 @@ function CallStageInner({ call, onClose, onRedial }) {
 
   const addCaption = useCallback((c) => {
     if (!c?.text) return;
+    /* One gate for every live path: our own speech, the peer's speech, and the
+       server's translation of our own line. When live translation is off,
+       nothing arrives here at all — no card, no history entry, no voice. */
+    if (!liveOnRef.current) return;
     setCaptions(prev => [...prev.slice(-5), c]);
     setLiveLine(c);
     setShowCaptions(true);
@@ -195,6 +209,24 @@ function CallStageInner({ call, onClose, onRedial }) {
   }, [speakLine]);
 
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
+
+  /* Turning live translation off has to be immediate and complete: stop the
+     recogniser, drop the line on screen, and stop the voice that is already
+     reading a translation out loud. Leaving any of those running is what made
+     the toggle look like it did nothing. */
+  const toggleLive = useCallback(() => {
+    const next = !liveOnRef.current;
+    liveOnRef.current = next;
+    setLiveOn(next);
+    if (next) return;
+    try { liveRef.current?.stop?.(); } catch { /* already gone */ }
+    liveRef.current = null;
+    try { sp.stop?.(); } catch { /* engine refused */ }
+    speakingRef.current = false;
+    setLiveLine(null);
+    setShowCaptions(false);
+    setLiveStatus({ state: 'off', engine: null });
+  }, [sp]);
 
   /* ------------------------------ media ---------------------------------- */
   /* -------------------------------------------------------------------------
@@ -438,10 +470,16 @@ function CallStageInner({ call, onClose, onRedial }) {
           for (const [k, at] of peerLinesRef.current) if (at < cutoff) peerLinesRef.current.delete(k);
         }
       }
+      /* The peer's device keeps sending captions whether or not this side
+         wants them. With live translation off they must not be shown, stored
+         or read aloud — that was the whole "it stays on after I switch it
+         off" complaint. */
+      if (!liveOnRef.current) return;
       addCaption({ text, lang, source, srcLang, mine: false });
     };
     /* our own speech comes back translated so both sides show the same line */
     const onCaptionAck = ({ text, lang, source, srcLang }) => {
+      if (!liveOnRef.current) return;
       addCaption({ text, lang, source, srcLang, mine: true });
     };
 
@@ -695,20 +733,70 @@ function CallStageInner({ call, onClose, onRedial }) {
     getSocket()?.emit('call:toggle', { to: peerId, callId, muted, camOn: next });
   };
 
+  /* Front/back camera switch during a video call.
+     Three attempts, cheapest first: ask the live track to change facing, then
+     re-acquire with the opposite facingMode, then pick a different physical
+     camera by deviceId. Whichever wins is swapped into the existing sender
+     with replaceTrack, so the call is not renegotiated and the other person
+     never sees a freeze. */
   const flipCamera = async () => {
+    if (!video) return;
     const next = facing === 'user' ? 'environment' : 'user';
-    setFacing(next);
+    const sender = pcRef.current?.getSenders().find(s => s.track?.kind === 'video');
+    const old = streamRef.current?.getVideoTracks?.()[0];
+
+    if (old && typeof old.applyConstraints === 'function') {
+      try {
+        await old.applyConstraints({ facingMode: { exact: next } });
+        setFacing(next);
+        notify(next === 'user' ? 'Front camera' : 'Back camera');
+        return;
+      } catch { /* this WebView cannot retarget the track; re-acquire below */ }
+    }
+
+    let track = null;
     try {
-      const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: next }, audio: false });
-      const track = ns.getVideoTracks()[0];
-      const sender = pcRef.current?.getSenders().find(s => s.track?.kind === 'video');
-      await sender?.replaceTrack(track);
-      const old = streamRef.current?.getVideoTracks()[0];
-      if (old) { streamRef.current.removeTrack(old); old.stop(); }
-      streamRef.current?.addTrack(track);
-      if (localRef.current) localRef.current.srcObject = streamRef.current;
+      const ns = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: next }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      track = ns.getVideoTracks()[0];
     } catch {
-      notify('This device has a single camera', 'err');
+      /* Some devices ignore facingMode and hand back the same lens. Choose a
+         different physical camera instead. */
+      try {
+        const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+        const currentId = old?.getSettings?.().deviceId;
+        const other = cams.find(c => c.deviceId && c.deviceId !== currentId);
+        if (!other) throw new Error('single-camera');
+        const ns = await navigator.mediaDevices.getUserMedia({
+          video: { deviceId: { exact: other.deviceId } }, audio: false,
+        });
+        track = ns.getVideoTracks()[0];
+      } catch {
+        notify('This device has a single camera', 'err');
+        return;
+      }
+    }
+    if (!track) return;
+
+    try {
+      if (sender) await sender.replaceTrack(track);
+      const stream = streamRef.current;
+      if (stream) {
+        stream.getVideoTracks().forEach(t => { if (t !== track) { stream.removeTrack(t); t.stop(); } });
+        stream.addTrack(track);
+        if (localRef.current) localRef.current.srcObject = stream;
+      } else {
+        streamRef.current = new MediaStream([track]);
+        if (localRef.current) localRef.current.srcObject = streamRef.current;
+      }
+      track.enabled = camOn;
+      setFacing(next);
+      notify(next === 'user' ? 'Front camera' : 'Back camera');
+    } catch {
+      try { track.stop(); } catch { /* already gone */ }
+      notify('Could not switch the camera', 'err');
     }
   };
 
@@ -730,14 +818,29 @@ function CallStageInner({ call, onClose, onRedial }) {
     }
   };
 
-  /* Output routing. setSinkId is the only web API that can move a live stream
-     between speaker and earpiece, and it is not on every browser — so when it
-     is missing we say so instead of showing a button that does nothing. */
+  /* Output routing.
+     On Android the route is owned by the device audio mode, not by the media
+     element: WebView does not implement `setSinkId` and reports no audio
+     outputs, so the old version of this button could only ever fail and the
+     call stayed on the loudspeaker. The shell is asked first; a desktop
+     browser, where `setSinkId` genuinely works, is the fallback. */
   const toggleSpeaker = async () => {
-    const el = remoteAudioRef.current;
     const next = !speaker;
+
+    const native = setNativeSpeaker(next);
+    if (native !== null) {
+      if (native) {
+        setSpeaker(next);
+        notify(next ? 'Speaker on' : 'Earpiece');
+      } else {
+        notify('Could not switch the audio output', 'err');
+      }
+      return;
+    }
+
+    const el = remoteAudioRef.current;
     if (!el || typeof el.setSinkId !== 'function') {
-      notify('Use your phone’s volume buttons to switch output on this device', 'err');
+      notify('Use your phone\u2019s volume buttons to switch output on this device', 'err');
       return;
     }
     try {
@@ -745,10 +848,20 @@ function CallStageInner({ call, onClose, onRedial }) {
       const target = next ? (outs.find(d => d.deviceId !== 'default') || outs[0]) : outs.find(d => d.deviceId === 'default');
       await el.setSinkId(target?.deviceId || 'default');
       setSpeaker(next);
+      notify(next ? 'Speaker on' : 'Earpiece');
     } catch {
       notify('This device does not allow switching the audio output', 'err');
     }
   };
+
+  /* Keep the real route in step with the button. Runs when the call connects
+     and on every tap, so a route reset by the OS (backgrounding, an audio
+     focus change) is corrected the next time the state changes. */
+  useEffect(() => {
+    if (phase !== 'active' && phase !== 'connecting') return;
+    if (!nativeSpeakerAvailable()) return;
+    setNativeCallAudio(true, speaker);
+  }, [phase, speaker]);
 
   const sendCaption = async () => {
     const text = captionDraft.trim();
@@ -897,7 +1010,10 @@ function CallStageInner({ call, onClose, onRedial }) {
   ------------------------------------------------------------------------- */
   const peerAvatar = call.peer?.avatar;
   const lastCap = captions[captions.length - 1];
-  const capLine = liveLine || (showCaptions ? lastCap : null);
+  /* The caption card is part of live translation, so it disappears with it.
+     Before, the last line stayed pinned on screen after the toggle went off,
+     which read as "translation is still running". */
+  const capLine = liveOn ? (liveLine || (showCaptions ? lastCap : null)) : null;
   const capWho = capLine
     ? (capLine.mine ? 'You' : (call.peer?.displayName || 'They').split(' ')[0])
     : '';
@@ -979,7 +1095,7 @@ function CallStageInner({ call, onClose, onRedial }) {
       <button
         type="button"
         className={`ux-call-live ${liveOn ? '' : 'off'}${showLiveText ? '' : ' icon-only'}`}
-        onClick={() => setLiveOn(v => !v)}
+        onClick={toggleLive}
         aria-label={liveOn ? 'Turn live translation off' : 'Turn live translation on'}
         aria-pressed={liveOn}
         title={liveStatus.state === 'error'
@@ -1076,7 +1192,7 @@ function CallStageInner({ call, onClose, onRedial }) {
             <div className="bd">
               <div className="ux-call-cap" style={{ cursor: 'default' }}>
                 <span className="tx"><b style={{ fontSize: 14 }}>Live translation</b><em>Captions appear in the other person's language.</em></span>
-                <button className={`ux-tgl ${liveOn ? 'on' : ''}`} onClick={() => setLiveOn(v => !v)} aria-label="Live translation"><i /></button>
+                <button className={`ux-tgl ${liveOn ? 'on' : ''}`} onClick={toggleLive} aria-label="Live translation"><i /></button>
               </div>
               <div className="ux-call-cap" style={{ cursor: 'default' }}>
                 <span className="tx"><b style={{ fontSize: 14 }}>Speak translations aloud</b><em>Reads the translated line out loud.</em></span>
@@ -1137,17 +1253,22 @@ function CallStageInner({ call, onClose, onRedial }) {
       )}
 
       {/* dock */}
-      <div className="ux-call-dock">
+      <div className={`ux-call-dock${video ? ' many' : ''}`}>
         <button className={`ux-call-btn ${muted ? 'on' : ''}`} onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted}>
           <Icon name={muted ? 'mute' : 'mic'} size={22} />
         </button>
-        <button className={`ux-call-btn ${!camOn ? 'on' : ''}`} onClick={video ? toggleCam : flipCamera} aria-label={video ? (camOn ? 'Turn camera off' : 'Turn camera on') : 'Flip camera'}>
-          <Icon name={video ? 'video' : 'refresh'} size={22} />
+        <button className={`ux-call-btn ${!camOn ? 'on' : ''}`} onClick={toggleCam} aria-label={camOn ? 'Turn camera off' : 'Turn camera on'} aria-pressed={!camOn}>
+          <Icon name="video" size={22} />
         </button>
+        {video && (
+          <button className="ux-call-btn" onClick={flipCamera} aria-label="Switch camera">
+            <Icon name="refresh" size={22} />
+          </button>
+        )}
         <button className={`ux-call-btn ${sharing ? 'on' : ''}`} onClick={shareScreen} aria-label="Share screen">
           <Icon name="screen" size={22} />
         </button>
-        <button className={`ux-call-btn ${speaker ? 'on' : ''}`} onClick={toggleSpeaker} aria-label={speaker ? 'Speaker on' : 'Earpiece'}>
+        <button className={`ux-call-btn ${speaker ? 'on' : ''}`} onClick={toggleSpeaker} aria-label={speaker ? 'Speaker on' : 'Earpiece'} aria-pressed={speaker}>
           <Icon name="volume" size={22} />
         </button>
         <button className="ux-call-btn end" onClick={hangup} aria-label="End call">

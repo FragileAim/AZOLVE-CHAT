@@ -79,8 +79,10 @@ check('manifest registers the ring service', /android:name="\.CallRingService"/.
 if (fs.existsSync(APK)) {
   const badging = execFileSync(AAPT, ['dump', 'badging', APK], { encoding: 'utf8' });
   const ver = badging.match(/versionCode='(\d+)' versionName='([^']+)'/);
-  check(`APK is 1.1.28 / 38 (got ${ver ? ver[1] + '/' + ver[2] : 'none'})`,
-    !!ver && ver[1] === '38' && ver[2] === '1.1.28');
+  /* The four 1.1.28 fixes must still be present in whatever ships now, so this
+     asserts "at least 38" rather than pinning one release number. */
+  check(`APK is 1.1.28 or later (got ${ver ? ver[1] + '/' + ver[2] : 'none'})`,
+    !!ver && Number(ver[1]) >= 38);
 
   const tree = execFileSync(AAPT, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', APK], { encoding: 'utf8' });
   check('APK: call service claims microphone|camera|dataSync (0xc1)',
