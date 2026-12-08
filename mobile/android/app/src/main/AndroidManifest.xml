@@ -23,6 +23,9 @@
     <!-- The ring service only falls back to a foreground service when Android
          refuses a plain background service start. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Screen sharing runs a MediaProjection, which Android 14 only allows
+         from a foreground service that has claimed the mediaProjection type. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -122,6 +125,14 @@
             android:name=".CallForegroundService"
             android:exported="false"
             android:foregroundServiceType="microphone|camera|dataSync" />
+
+        <!-- Holds the MediaProjection while the user is sharing their screen.
+             WebView has no getDisplayMedia, so capture happens in the shell and
+             the page polls the frames. Stopped the moment sharing ends. -->
+        <service
+            android:name=".ScreenShareService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
 
         <!-- Loops the ringtone and the vibration for the whole ring window.
              A notification channel plays its sound once and a full-screen

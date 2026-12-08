@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 4102;
     private static final int REQ_NOTIFS = 4103;
     private static final int REQ_CAMERA_FILE = 4104;
+    private static final int REQ_SCREEN = 4105;
     /** Quiet retries of the first navigation while the reconnect card is up. */
     private static final long AUTO_RETRY_MS = 6000;
     /**
@@ -231,7 +232,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.29");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.30");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -1206,6 +1207,18 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_SCREEN) {
+            /* The user answered the system "start recording or casting" dialog.
+               A refusal is a normal outcome, not an error: the page is told so
+               it can put the button back and say why. */
+            if (resultCode == RESULT_OK && data != null) {
+                ScreenShareService.start(this, resultCode, data);
+                evalJs("window.__azolveScreenState && window.__azolveScreenState('on')");
+            } else {
+                evalJs("window.__azolveScreenState && window.__azolveScreenState('denied')");
+            }
+            return;
+        }
         if (requestCode == REQ_FILE) {
             if (filePathCallback == null) return;
             Uri[] out = null;
@@ -1291,6 +1304,7 @@ public class MainActivity extends Activity {
         /* Never leave the device in communication mode: it routes every later
            notification and video to the earpiece at call volume. */
         CallAudio.leave(this);
+        stopScreenShare();
         inCall = false;
         if (web != null) {
             web.loadUrl("about:blank");
@@ -1332,10 +1346,49 @@ public class MainActivity extends Activity {
         } else {
             CallForegroundService.stop(this);
             CallAudio.leave(this);
+            /* A share that outlived its call would keep mirroring the display
+               and leave the notification up with nothing to return to. */
+            stopScreenShare();
         }
     }
 
     /** Run a snippet in the page. Used by the native bridges to report back. */
+    /**
+     * Ask the user for permission to capture the screen, then start mirroring.
+     *
+     * <p>Called from the page through PushBridge. The consent dialog is a
+     * system activity, so the answer arrives in onActivityResult; nothing is
+     * captured until the user has agreed.
+     */
+    public void startScreenShare() {
+        if (!ScreenShare.supported(this)) {
+            evalJs("window.__azolveScreenState && window.__azolveScreenState('unsupported')");
+            return;
+        }
+        try {
+            android.media.projection.MediaProjectionManager mpm =
+                    (android.media.projection.MediaProjectionManager)
+                            getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) {
+                evalJs("window.__azolveScreenState && window.__azolveScreenState('unsupported')");
+                return;
+            }
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveScreen", "could not ask for consent: " + t.getMessage());
+            evalJs("window.__azolveScreenState && window.__azolveScreenState('unsupported')");
+        }
+    }
+
+    /** Stop mirroring and take the notification down. */
+    public void stopScreenShare() {
+        try {
+            ScreenShareService.stop(this);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveScreen", "could not stop sharing: " + t.getMessage());
+        }
+    }
+
     public void evalJs(String js) {
         try {
             if (web != null) web.evaluateJavascript(js, null);

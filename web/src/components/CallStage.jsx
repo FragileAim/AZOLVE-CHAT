@@ -28,6 +28,10 @@ const liveReasonText = (code, detail) =>
 
 import { setNativeInCall } from '../lib/fcm.js';
 import { setNativeSpeaker, setNativeCallAudio, nativeSpeakerAvailable } from '../lib/native.js';
+import {
+  nativeScreenAvailable, startNativeScreen, stopNativeScreen,
+  nativeScreenFrame, nativeScreenState, nativeScreenSize,
+} from '../lib/screen.js';
 
 /* Fallback only — the authoritative list comes from /api/rtc/config so TURN
    credentials can be rotated server-side without a rebuild. */
@@ -137,6 +141,15 @@ function CallStageInner({ call, onClose, onRedial }) {
   const initiatorRef = useRef(false);
   const restartRef = useRef(0);
   const liveRef = useRef(null);
+  /* Screen share: the canvas stream we published, the timer that polls the
+     shell for frames, and the camera track we took off the wire so it can
+     go back when sharing stops. */
+  const screenRef = useRef(null);
+  const sharingRef = useRef(false);
+  const camTrackRef = useRef(null);
+  /* Resolver waiting for the shell to report the outcome of the consent
+     dialog. Android answers asynchronously through `__azolveScreenState`. */
+  const screenWaitRef = useRef(null);
   /* The socket listeners are bound once, in an effect that does not depend on
      `liveOn`. Reading the state variable inside them would capture the value
      from the render that bound them — always `true` — so incoming captions
@@ -656,17 +669,78 @@ function CallStageInner({ call, onClose, onRedial }) {
     return () => clearInterval(timerRef.current);
   }, [phase]);
 
+  /* --------------------------- screen sharing ---------------------------- */
+  /* Tear a share down completely: the poller, the canvas stream, the native
+     projection, and the button state. When `restore` is set the camera track
+     that was taken off the wire goes back on, so ending a share returns to the
+     normal video call instead of leaving the peer with a frozen last frame.
+     Only refs and setState are touched, so this is safe to call from cleanup. */
+  const stopShare = useCallback(async (restore = true) => {
+    const cur = screenRef.current;
+    screenRef.current = null;
+    sharingRef.current = false;
+
+    if (cur) {
+      if (cur.timer) clearInterval(cur.timer);
+      try { if (cur.img) cur.img.onload = null; } catch { /* already gone */ }
+      try { cur.track?.stop?.(); } catch { /* already stopped */ }
+      try { cur.stream?.getTracks?.().forEach(t => t.stop()); } catch { /* already stopped */ }
+    }
+    stopNativeScreen();
+    setSharing(false);
+
+    const pc = pcRef.current;
+    const cam = camTrackRef.current;
+    camTrackRef.current = null;
+    if (!restore || !pc) return;
+
+    const sender = pc.getSenders?.().find(x => x.track?.kind === 'video');
+    if (sender) {
+      try { await sender.replaceTrack(cam && cam.readyState === 'live' ? cam : null); }
+      catch { /* the connection may already be closing */ }
+    }
+    /* The camera track never left streamRef, so pointing the preview back at it
+       restores the self view in one step. */
+    const el = localRef.current;
+    const live = streamRef.current;
+    if (el && live) {
+      try {
+        el.srcObject = live;
+        const play = el.play?.();
+        if (play?.catch) play.catch(() => { /* retried on the next gesture */ });
+      } catch { /* element gone */ }
+    }
+  }, []);
+
+  /* The shell reports the consent outcome by calling this global. It is
+     installed once for the life of the stage so a late answer cannot land on
+     an unmounted component. */
+  useEffect(() => {
+    window.__azolveScreenState = (v) => {
+      const resolve = screenWaitRef.current;
+      if (!resolve) return;
+      if (v === 'on') { screenWaitRef.current = null; resolve(true); }
+      else if (v === 'denied' || v === 'unsupported') { screenWaitRef.current = null; resolve(false); }
+    };
+    return () => {
+      try { delete window.__azolveScreenState; } catch { window.__azolveScreenState = undefined; }
+      screenWaitRef.current = null;
+    };
+  }, []);
+
   /* ------------------------------ teardown ------------------------------- */
   const cleanup = useCallback(() => {
     stopRing();
     clearInterval(timerRef.current);
+    /* A share that outlives its call keeps mirroring the display. */
+    stopShare(false);
     stopStream(streamRef.current);
     streamRef.current = null;
     try { pcRef.current?.close(); } catch {}
     pcRef.current = null;
     pcPromiseRef.current = null;
     remoteStreamRef.current = null;
-  }, []);
+  }, [stopShare]);
 
   useEffect(() => () => cleanup(), [cleanup]);
 
@@ -800,23 +874,156 @@ function CallStageInner({ call, onClose, onRedial }) {
     }
   };
 
-  const shareScreen = async () => {
-    if (sharing) {
-      setSharing(false);
+  /* Screen sharing.
+     Android WebView does not implement `getDisplayMedia` at all - it is not
+     blocked or permission-gated, it simply does not exist - so the old button
+     could only ever throw, and the catch turned that into "Screen share
+     cancelled". The shell now mirrors the display with MediaProjection and
+     keeps the newest frame as a JPEG. We paint those frames onto a canvas and
+     publish the canvas as a genuine video track, which is what the peer sees.
+     A desktop browser, where getDisplayMedia does exist, still captures the
+     screen directly. */
+
+  /* Put a track on the wire. A video call already has a video sender, so the
+     swap is instant. A voice call has none, so one is added and the call is
+     renegotiated - `onSignal` already handles an inbound offer mid-call. */
+  const publishScreenTrack = useCallback(async (track, stream) => {
+    const pc = pcRef.current;
+    if (!pc) return;
+    const sender = pc.getSenders?.().find(s => s.track?.kind === 'video');
+    if (sender) {
+      await sender.replaceTrack(track);
+      return;
+    }
+    pc.addTransceiver(track, { direction: 'sendrecv', streams: [stream] });
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    getSocket()?.emit('call:signal', { to: peerId, callId, signal: offer });
+  }, [peerId, callId]);
+
+  /* Wait for the shell to say the projection is live. The consent dialog can
+     sit on screen for a while, so the timeout is generous. */
+  const waitForScreen = useCallback(() => new Promise((resolve) => {
+    screenWaitRef.current = resolve;
+    setTimeout(() => {
+      if (screenWaitRef.current === resolve) { screenWaitRef.current = null; resolve(false); }
+    }, 45000);
+  }), []);
+
+  const waitForScreenSize = useCallback(async () => {
+    for (let i = 0; i < 40; i += 1) {
+      const size = nativeScreenSize();
+      if (size && size.w > 0 && size.h > 0) return size;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return null;
+  }, []);
+
+  const startNativeShare = useCallback(async () => {
+    const first = startNativeScreen();
+    if (first === 'unsupported') {
+      notify('Screen sharing is not available on this device', 'err');
+      return false;
+    }
+    if (first !== 'on') {
+      const ok = await waitForScreen();
+      if (!ok) { notify('Screen sharing was not started', 'err'); return false; }
+    }
+
+    const size = await waitForScreenSize();
+    if (!size) { notify('Screen sharing could not start', 'err'); stopNativeScreen(); return false; }
+
+    /* Even dimensions keep every encoder happy. */
+    const w = size.w - (size.w % 2);
+    const h = size.h - (size.h % 2);
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, w, h);
+
+    /* One decode at a time: if a frame takes longer than the interval the next
+       tick is skipped rather than queueing up behind it. */
+    const img = new Image();
+    let busy = false;
+    img.onload = () => {
+      busy = false;
+      try { ctx.drawImage(img, 0, 0, canvas.width, canvas.height); } catch { /* frame dropped */ }
+    };
+    img.onerror = () => { busy = false; };
+
+    const timer = setInterval(() => {
+      if (busy) return;
+      const frame = nativeScreenFrame();
+      if (!frame) return;
+      busy = true;
+      img.src = frame;
+    }, 100);
+
+    const stream = canvas.captureStream(10);
+    const track = stream.getVideoTracks()[0];
+    if (!track) {
+      clearInterval(timer);
+      stopNativeScreen();
+      notify('Screen sharing could not start', 'err');
+      return false;
+    }
+
+    /* Remember the camera so it can go back on the wire when sharing ends. */
+    camTrackRef.current = streamRef.current?.getVideoTracks?.()[0] || null;
+
+    try {
+      await publishScreenTrack(track, stream);
+    } catch {
+      clearInterval(timer);
+      try { track.stop(); } catch { /* already gone */ }
+      stopNativeScreen();
+      notify('Screen sharing could not start', 'err');
+      return false;
+    }
+
+    screenRef.current = { canvas, ctx, img, timer, stream, track };
+    sharingRef.current = true;
+    setSharing(true);
+    if (localRef.current) localRef.current.srcObject = stream;
+    notify('Sharing your screen');
+    return true;
+  }, [notify, publishScreenTrack, waitForScreen, waitForScreenSize]);
+
+  const startBrowserShare = useCallback(async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      notify('Screen sharing is not available on this device', 'err');
+      return false;
+    }
+    try {
+      const ss = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 }, audio: false });
+      const track = ss.getVideoTracks()[0];
+      if (!track) throw new Error('no track');
+      camTrackRef.current = streamRef.current?.getVideoTracks?.()[0] || null;
+      await publishScreenTrack(track, ss);
+      screenRef.current = { stream: ss, track };
+      /* The browser's own "Stop sharing" bar must tear the share down too. */
+      track.onended = () => { stopShare(true); notify('Screen sharing stopped'); };
+      sharingRef.current = true;
+      setSharing(true);
+      if (localRef.current) localRef.current.srcObject = ss;
+      notify('Sharing your screen');
+      return true;
+    } catch {
+      notify('Screen share cancelled', 'err');
+      return false;
+    }
+  }, [notify, publishScreenTrack, stopShare]);
+
+  const toggleShare = useCallback(async () => {
+    if (sharingRef.current) {
+      await stopShare(true);
       notify('Screen sharing stopped');
       return;
     }
-    try {
-      const ss = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 15 } });
-      const track = ss.getVideoTracks()[0];
-      const sender = pcRef.current?.getSenders().find(s => s.track?.kind === 'video');
-      await sender?.replaceTrack(track);
-      track.onended = () => setSharing(false);
-      setSharing(true);
-    } catch {
-      notify('Screen share cancelled', 'err');
-    }
-  };
+    if (nativeScreenAvailable()) await startNativeShare();
+    else await startBrowserShare();
+  }, [notify, startBrowserShare, startNativeShare, stopShare]);
 
   /* Output routing.
      On Android the route is owned by the device audio mode, not by the media
@@ -1125,7 +1332,7 @@ function CallStageInner({ call, onClose, onRedial }) {
       {/* self view. While the call is still ringing an empty "Camera off"
           box is just a grey rectangle parked over the top-right controls, so
           it only appears once there is a real preview to show. */}
-      {(video || phase === 'ringing') && (phase === 'active' || phase === 'connecting') && (
+      {(video || sharing || phase === 'ringing') && (phase === 'active' || phase === 'connecting') && (
         <div
           className="ux-call-self"
           style={pipPos.x || pipPos.y ? { left: pipPos.x, top: pipPos.y, right: 'auto' } : undefined}
@@ -1135,7 +1342,7 @@ function CallStageInner({ call, onClose, onRedial }) {
           onPointerCancel={onPipUp}
         >
           <video ref={localRef} autoPlay playsInline muted />
-          {!camOn && (
+          {!camOn && !sharing && (
             <div className="off">
               <Icon name="camera" size={18} />
               <span>Camera off</span>
@@ -1265,7 +1472,7 @@ function CallStageInner({ call, onClose, onRedial }) {
             <Icon name="refresh" size={22} />
           </button>
         )}
-        <button className={`ux-call-btn ${sharing ? 'on' : ''}`} onClick={shareScreen} aria-label="Share screen">
+        <button className={`ux-call-btn ${sharing ? 'on' : ''}`} onClick={toggleShare} aria-label={sharing ? 'Stop sharing screen' : 'Share screen'} aria-pressed={sharing}>
           <Icon name="screen" size={22} />
         </button>
         <button className={`ux-call-btn ${speaker ? 'on' : ''}`} onClick={toggleSpeaker} aria-label={speaker ? 'Speaker on' : 'Earpiece'} aria-pressed={speaker}>

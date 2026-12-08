@@ -489,4 +489,100 @@ public class PushBridge {
             return "error:" + e.getMessage();
         }
     }
+
+    /* -----------------------------------------------------------------------
+       Screen sharing
+       -----------------------------------------------------------------------
+       WebView has no getDisplayMedia, so the page cannot capture the screen on
+       its own. These four methods are the whole surface: ask for consent, stop,
+       read the newest frame, and ask whether capture is live. The page draws the
+       frames onto a canvas and feeds that canvas into the call as a video track,
+       which means the other side needs no special handling at all.
+    ----------------------------------------------------------------------- */
+
+    /** True when the shell can capture the screen. */
+    @JavascriptInterface
+    public boolean screenAvailable() {
+        try {
+            return ScreenShare.supported(activity);
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    /**
+     * Show the system consent dialog.
+     * @return "pending" while the dialog is up, "on" if already sharing,
+     *   "unsupported" when the shell cannot capture.
+     */
+    @JavascriptInterface
+    public String screenStart() {
+        try {
+            if (!ScreenShare.supported(activity)) return "unsupported";
+            if (ScreenShare.running()) return "on";
+            activity.runOnUiThread(() -> {
+                try {
+                    if (activity instanceof MainActivity) ((MainActivity) activity).startScreenShare();
+                } catch (Throwable t) {
+                    Log.w(TAG, "screenStart ui failed: " + t.getMessage());
+                }
+            });
+            return "pending";
+        } catch (Throwable e) {
+            Log.w(TAG, "screenStart failed: " + e.getMessage());
+            return "error";
+        }
+    }
+
+    /** Stop capturing. */
+    @JavascriptInterface
+    public String screenStop() {
+        try {
+            activity.runOnUiThread(() -> {
+                try {
+                    if (activity instanceof MainActivity) ((MainActivity) activity).stopScreenShare();
+                } catch (Throwable t) {
+                    Log.w(TAG, "screenStop ui failed: " + t.getMessage());
+                }
+            });
+            return "ok";
+        } catch (Throwable e) {
+            Log.w(TAG, "screenStop failed: " + e.getMessage());
+            return "error";
+        }
+    }
+
+    /** Newest captured frame as a JPEG data URL, or "" when there is none yet. */
+    @JavascriptInterface
+    public String screenFrame() {
+        try {
+            String f = ScreenShare.latest();
+            return f == null ? "" : f;
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** "on" while capture is live, "off" otherwise. */
+    @JavascriptInterface
+    public String screenState() {
+        try {
+            return ScreenShare.running() ? "on" : "off";
+        } catch (Throwable e) {
+            return "off";
+        }
+    }
+
+    /** Capture size as "width x height", for sizing the canvas. */
+    @JavascriptInterface
+    public String screenSize() {
+        try {
+            int w = ScreenShare.width();
+            int h = ScreenShare.height();
+            if (w <= 0 || h <= 0) return "";
+            return w + "x" + h;
+        } catch (Throwable e) {
+            return "";
+        }
+    }
 }

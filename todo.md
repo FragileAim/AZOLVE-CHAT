@@ -198,3 +198,39 @@ fails the service stops itself instead of leaving the promise unanswered.
      puts the device in `MODE_IN_COMMUNICATION`, takes audio focus and calls
      `setSpeakerphoneOn`, exposed through `PushBridge.setSpeaker`; the mode is
      reset when the call ends or the activity is destroyed.
+
+# Release 1.1.30 — Screen sharing
+
+## Root cause
+`navigator.mediaDevices.getDisplayMedia` does not exist in Android WebView. The
+dock button called it, it threw, the catch swallowed it and showed "Screen share
+cancelled". Screen sharing could never work in the APK. The desktop path also had
+bugs: it never restored the camera track on stop, never stopped the capture
+tracks, showed the button as active with no video sender, and leaked capture
+after hangup.
+
+## Tasks
+
+### Native (Android)
+- [x] `ScreenShare.java` — MediaProjection + ImageReader + VirtualDisplay, keeps
+      the newest frame as base64 JPEG; defensive everywhere.
+- [x] `ScreenShareService.java` — foreground service, type `mediaProjection`
+      (required before `getMediaProjection` on Android 14+).
+- [x] `MainActivity` — consent intent, `onActivityResult`, start/stop service.
+- [x] `PushBridge` — `screenStart`, `screenStop`, `screenFrame`, `screenState`,
+      `screenSize`.
+- [x] Manifest — `FOREGROUND_SERVICE_MEDIA_PROJECTION` + service entry.
+
+### Web
+- [x] `web/src/lib/screen.js` — native bridge wrapper.
+- [x] `CallStage.jsx` — `startShare`/`stopShare`: native canvas path + desktop
+      `getDisplayMedia` path; save and restore the camera track; add a video
+      transceiver when the call has none; update the self preview; stop on hangup.
+- [x] Dock button reflects real state; clear message when unavailable.
+
+### Release
+- [x] Version bumps (package.json, gradle 40/1.1.30, pbxproj).
+- [x] Build web, build APK, build iOS zip.
+- [x] `scripts/verify-screen-share.mjs`.
+- [x] Regression suites still pass.
+- [x] Commit, push, Render, deliver.

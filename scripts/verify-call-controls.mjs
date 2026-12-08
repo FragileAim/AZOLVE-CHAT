@@ -109,9 +109,9 @@ ok('video calls start on speaker, voice calls on the earpiece',
   has(stage, 'const [speaker, setSpeaker] = useState(video);'));
 
 console.log('\n== version ==');
-ok('package.json is 1.1.29', pkg.version === '1.1.29');
-ok('gradle versionCode 39', /versionCode 39/.test(gradle));
-ok('gradle versionName 1.1.29', /versionName "1\.1\.29"/.test(gradle));
+ok('package.json is 1.1.30', pkg.version === '1.1.30');
+ok('gradle versionCode 40', /versionCode 40/.test(gradle));
+ok('gradle versionName 1.1.30', /versionName "1\.1\.30"/.test(gradle));
 
 /* ------------------------------- APK checks ------------------------------- */
 const apkArg = process.argv[2];
@@ -120,8 +120,8 @@ if (apk) {
   console.log('\n== APK ==');
   const AAPT = '/workspace/android-sdk/build-tools/34.0.0/aapt2';
   const badging = execFileSync(AAPT, ['dump', 'badging', apk], { encoding: 'utf8' });
-  ok('APK is versionCode 39', /versionCode='39'/.test(badging));
-  ok('APK is versionName 1.1.29', /versionName='1\.1\.29'/.test(badging));
+  ok('APK is versionCode 40', /versionCode='40'/.test(badging));
+  ok('APK is versionName 1.1.30', /versionName='1\.1\.30'/.test(badging));
 
   const dex = execFileSync('bash', ['-lc',
     `cd $(mktemp -d) && unzip -o -q "${apk}" 'classes*.dex' && cat classes*.dex`],
