@@ -455,3 +455,81 @@ Calls and messages were the same shape, the Accept/Decline actions borrowed
 - Download page deployed to
   `https://sites.super.myninja.ai/b6cb93c9-8b0d-462c-b5b1-8cd45e4a211d/fa6b8e61/index.html`;
   index.html 200/8,886, APK 200/3,426,434, iOS zip 200/722,932 — all byte-exact.
+
+---
+
+# Release 1.1.34 — the black call screen
+
+## Root cause
+The 1.1.33 diff added a `useRef` and a `useEffect` to `CallStageInner` **below**
+the `phase === 'ended'` and `phase === 'incoming'` early returns. React counts
+hooks by call position, so on those two render paths the hook count differed
+from the connected path and React threw `Minified React error #310` ("Rendered
+more hooks than during the previous render"). A render throw unmounts the whole
+tree, and an empty `#root` on a dark body is a totally black screen. The call
+screen was not black — the entire app was gone.
+
+## Fix
+- [x] R1. Moved the `callActionsRef` + `__azolveCallAction` block above both
+      early returns in `web/src/components/CallStage.jsx` (now at line ~1310,
+      returns at 1324 and 1351).
+- [x] R2. New `web/src/components/CallBoundary.jsx` — class boundary with
+      `getDerivedStateFromError`, renders a readable `ux-call-failed` card with
+      the peer's avatar, the error detail and one Close button, and resets when
+      `callKey` changes.
+- [x] R3. `CallHost.jsx` wraps `<CallStage>` in `<CallBoundary callKey=… peer=…>`.
+- [x] R4. `main.jsx` wraps `<App/>` in the existing `ErrorBoundary`, so no render
+      throw anywhere can blank the product.
+- [x] R5. `.ux-call-fail-note` styling added to `styles-ux.css`.
+- [x] R6. Version bumps to 1.1.34 (package.json, gradle 44, pbxproj, UA,
+      verify-call-controls and verify-notifications expectations).
+
+## New tests
+- [x] T1. `scripts/diag-call-black.mjs` — two-page CDP harness with fake media
+      devices. Creates two accounts, onboards them, links contacts, creates a
+      DM, boots two Chromium pages, places an audio call through the real UI,
+      accepts it, and dumps stage geometry, `<video>` state, every
+      `Runtime.exceptionThrown` and console error, plus screenshots.
+- [x] T2. `scripts/verify-call-hooks.mjs` — 21 checks. Parses `CallStage.jsx`,
+      finds `function CallStageInner(`, locates the first early return and fails
+      if any hook appears below it. Also asserts exactly two early returns, the
+      `callActionsRef` block above them, `CallBoundary` wiring, `callKey`
+      reset, root `ErrorBoundary`, and `try/catch` around both
+      `startLiveCaption` calls.
+
+## Release 1.1.34 — build & verification log
+- `verify-call-hooks.mjs` — 21 passed, 0 failed. Proven to FAIL against
+  `git show 2a2d71a:web/src/components/CallStage.jsx` (reported hooks at 1388
+  and 1390, below the return at 1302), and to pass on the fixed file.
+- Two-page harness before the fix: callee page threw
+  `Minified React error #310 … at Object.ks [as useRef]`, `document.body` empty.
+  After the fix: both sides render `ux-call`, "In call · 0:04", captions
+  "Live · EN → HI · server" / "Live · HI → AR · server", waveform and dock
+  present, **zero exceptions on either page**.
+- `verify-call-controls.mjs` — 35/35, gradle 44 / 1.1.34.
+- `verify-caption-indicator.mjs` — 35/35.
+- `verify-notifications.mjs` — 62 checks, APK is 1.1.34.
+- `verify-screen-share.mjs` — 62 checks.
+- `verify-live-busy.mjs` — ALL CHECKS PASSED.
+- `verify-call-fixes.mjs` (BASE=http://127.0.0.1:3000) — 8/8, ALL CHECKS PASSED.
+- `verify-native-fixes.mjs` — 24/24, ALL CHECKS PASSED.
+- Web bundle: `index-DhccR94g.js` 607,370 B, `index-Dz63e8nZ.css` 293,113 B,
+  92 modules, 345 ms.
+- APK: `outputs/AZOLVE-CHAT-1.1.34.apk`, 3,427,070 bytes, versionCode 44,
+  versionName 1.1.34, minSdk 24, targetSdk 34, signed with
+  `d323377cf2d1a9393085eb55d294c94a41955a4e060a55991f76342e62957e31`
+  (unchanged since 1.1.26 — upgrades in place).
+- iOS: `outputs/AZOLVE-CHAT-iOS-1.1.34.zip`, 722,932 bytes, MARKETING_VERSION
+  1.1.34 in both configurations, CURRENT_PROJECT_VERSION 44.
+
+## Build note (worth remembering)
+Two Android builds failed with
+`transforms-4/84aed89…/firebase-messaging-24.0.3/META-INF/…/aar-metadata.properties (No such file or directory)`
+even after deleting the whole transform cache. The AAR in `modules-2` was
+intact and contained the file, and `transforms-4` was never recreated. The
+cause was a **long-lived Gradle daemon holding a stale in-memory VFS view** of
+the deleted cache: it believed the transform output still existed, skipped the
+transform, and handed the dead path to `checkDebugAarMetadata`. Killing the
+daemon and rebuilding with `--no-daemon` fixed it immediately (35 tasks,
+BUILD SUCCESSFUL in 45s). If this recurs: `gradle --stop`, `kill -9` any
+remaining `GradleDaemon`, then build with `--no-daemon`.

@@ -5,6 +5,7 @@ import { getSocket } from '../lib/socket.js';
 import { unlockAudio } from '../lib/callkit.js';
 import { busyOf } from '../lib/presence.js';
 import CallStage from './CallStage.jsx';
+import CallBoundary from './CallBoundary.jsx';
 
 /* ---------------------------------------------------------------------------
    CallHost
@@ -217,16 +218,18 @@ export default function CallHost({ children }) {
     <CallCtx.Provider value={{ placeCall, previewIncoming, active, close }}>
       {children}
       {active && (
-        <CallStage
-          call={active}
-          onClose={close}
-          onRedial={() => {
-            const peer = active.peer;
-            const kind = active.type;
-            setActive(null);
-            if (peer?.id) setTimeout(() => placeCall(peer, kind), 60);
-          }}
-        />
+        <CallBoundary callKey={active.callId} peer={active.peer} onClose={close}>
+          <CallStage
+            call={active}
+            onClose={close}
+            onRedial={() => {
+              const peer = active.peer;
+              const kind = active.type;
+              setActive(null);
+              if (peer?.id) setTimeout(() => placeCall(peer, kind), 60);
+            }}
+          />
+        </CallBoundary>
       )}
     </CallCtx.Provider>
   );

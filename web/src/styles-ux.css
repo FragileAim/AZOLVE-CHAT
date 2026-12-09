@@ -1923,6 +1923,14 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
   .ux-call-min { animation: none; }
   .ux-call-min-live i.on { animation: none; }
 }
+/* A crashed call stage. The boundary paints this instead of letting React
+   unmount the app, which is what a black screen actually was. */
+.ux-call-failed .ux-call-dock { justify-content: center; }
+.ux-call-fail-note { position: absolute; left: 16px; right: 16px; bottom: calc(150px + env(safe-area-inset-bottom, 0px)); z-index: 12; display: flex; gap: 10px; padding: 12px 14px; border-radius: 16px; background: rgba(255,59,78,.16); border: 1px solid rgba(255,59,78,.35); color: #ffd2d7; font-size: 12px; line-height: 1.45; }
+.ux-call-fail-note svg { flex: none; margin-top: 1px; }
+.ux-call-fail-note b { display: block; font-size: 13px; font-weight: 800; color: #fff; margin-bottom: 2px; }
+.ux-call-fail-note em { font-style: normal; color: rgba(255,255,255,.62); word-break: break-word; }
+
 .ux-call-note { position: absolute; bottom: calc(128px + env(safe-area-inset-bottom, 0px)); left: 20px; right: 20px; z-index: 10; text-align: center; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.55); }
 .ux-call-warn { position: absolute; bottom: calc(132px + env(safe-area-inset-bottom, 0px)); left: 16px; right: 16px; z-index: 10; display: flex; gap: 8px; padding: 10px 14px; border-radius: 14px; background: rgba(245,165,36,.16); border: 1px solid rgba(245,165,36,.30); font-size: 11.5px; line-height: 1.4; color: #ffd79a; }
 .ux-call-warn svg { flex: none; margin-top: 1px; }

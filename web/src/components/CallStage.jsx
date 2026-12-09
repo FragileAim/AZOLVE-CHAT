@@ -1298,6 +1298,28 @@ function CallStageInner({ call, onClose, onRedial }) {
     return iEnded ? 'You ended the call' : `${peerFirst} ended the call`;
   })();
 
+  /* ---------------------------------------------------------------------------
+     Notification buttons from the Android shade
+     ---------------------------------------------------------------------------
+     The ongoing-call row carries Mute, Speaker and End. A BroadcastReceiver
+     cannot reach the peer connection, so it evaluates
+     `window.__azolveCallAction('mute'|'speaker'|'end')` in the page. The
+     handlers are recreated every render, so they are held in a ref rather than
+     re-registering the global on every keystroke.
+  ------------------------------------------------------------------------- */
+  const callActionsRef = useRef({});
+  callActionsRef.current = { mute: toggleMute, speaker: toggleSpeaker, end: hangup };
+  useEffect(() => {
+    const handler = (kind) => {
+      const fn = callActionsRef.current?.[kind];
+      if (typeof fn === 'function') fn();
+    };
+    window.__azolveCallAction = handler;
+    return () => {
+      if (window.__azolveCallAction === handler) delete window.__azolveCallAction;
+    };
+  }, []);
+
   /* ------------------------------ ended card ----------------------------- */
   if (phase === 'ended') {
     return (
@@ -1376,27 +1398,6 @@ function CallStageInner({ call, onClose, onRedial }) {
      Both the state and the effect live at the top of the component with the
      other hooks \u2014 see the note there.
   ------------------------------------------------------------------------- */
-  /* ---------------------------------------------------------------------------
-     Notification buttons from the Android shade
-     ---------------------------------------------------------------------------
-     The ongoing-call row carries Mute, Speaker and End. A BroadcastReceiver
-     cannot reach the peer connection, so it evaluates
-     `window.__azolveCallAction('mute'|'speaker'|'end')` in the page. The
-     handlers are recreated every render, so they are held in a ref rather than
-     re-registering the global on every keystroke.
-  ------------------------------------------------------------------------- */
-  const callActionsRef = useRef({});
-  callActionsRef.current = { mute: toggleMute, speaker: toggleSpeaker, end: hangup };
-  useEffect(() => {
-    const handler = (kind) => {
-      const fn = callActionsRef.current?.[kind];
-      if (typeof fn === 'function') fn();
-    };
-    window.__azolveCallAction = handler;
-    return () => {
-      if (window.__azolveCallAction === handler) delete window.__azolveCallAction;
-    };
-  }, []);
 
   const peerAvatar = call.peer?.avatar;
   const lastCap = captions[captions.length - 1];

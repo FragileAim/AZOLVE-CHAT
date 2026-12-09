@@ -1,6 +1,7 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { installBackBridge } from './lib/back.js';
 import './styles.css';
 import './styles-v2.css';
@@ -57,7 +58,15 @@ async function boot() {
     installDemo();
   }
   const root = createRoot(document.getElementById('root'));
-  root.render(<App />);
+  /* Last line of defence. React unmounts the whole tree when a render throws,
+     and an empty #root on a dark body is indistinguishable from the app having
+     crashed. One boundary at the root turns that into a readable message with a
+     retry button, so no single screen can ever blank the product again. */
+  root.render(
+    <ErrorBoundary title="AZOLVE CHAT hit a problem">
+      <App />
+    </ErrorBoundary>,
+  );
 
   /* Registering the worker early means a call can ring this device even if the
      person never opens Settings. It does nothing until they grant permission. */
