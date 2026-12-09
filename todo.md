@@ -357,3 +357,16 @@ Calls and messages were the same shape, the Accept/Decline actions borrowed
   versionName 1.1.32, minSdk 24, targetSdk 34.
 - iOS: `outputs/AZOLVE-CHAT-iOS-1.1.32.zip`, 722,116 bytes, MARKETING_VERSION
   1.1.32 in both configurations, bundle contains the new call card.
+
+## Release 1.1.32 — shipped
+- Commit `a19c942` pushed to `main` (e616716..a19c942).
+- Render `AZOLVE-CHAT` live: `/api/health` returns `version: 1.1.32`,
+  `speech: groq:whisper-large-v3-turbo`, `canTranscribe: true`,
+  translation providers deepl/groq/mymemory available. GROQ_API_KEY is set in
+  the dashboard, so live translation runs near real time, not on the Gemini
+  free tier.
+- Production bundle verified to contain `ux-call-min`, `ux-busy`,
+  `status-dot.busy`, the `Busy · on ${busyType}` template, the pacing state and
+  the throttled state.
+- Download page deployed; index.html 200/8238, APK 200/3,422,318,
+  iOS zip 200/722,116 — all byte-exact against the local artefacts.
