@@ -1873,7 +1873,11 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
 .ux-call-self video { width: 100%; height: 100%; object-fit: cover; }
 .ux-call-self .off { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 10px; font-weight: 700; color: rgba(255,255,255,.70); }
 .ux-call-caps { position: absolute; bottom: 180px; left: 20px; right: 20px; z-index: 10; padding: 12px 16px; border-radius: 16px; background: rgba(0,0,0,.50); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.10); }
-.ux-call-caps .lbl { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: #ffb938; margin-bottom: 4px; }
+.ux-call-caps .lbl { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: #ffb950; margin-bottom: 5px; }
+.ux-call-caps .lbl .cap-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255,255,255,.28); flex: none; }
+.ux-call-caps .lbl .cap-dot.on { background: var(--ux-amber, #f5a524); animation: capPulse 1.6s ease-in-out infinite; }
+@keyframes capPulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.82); } }
+@media (prefers-reduced-motion: reduce) { .ux-call-caps .lbl .cap-dot.on { animation: none; } }
 .ux-call-caps p { font-size: 16px; font-weight: 700; line-height: 1.3; }
 .ux-call-caps .src { margin-top: 4px; font-size: 12px; font-weight: 500; color: rgba(255,255,255,.55); }
 .ux-call-dock { position: absolute; bottom: calc(36px + env(safe-area-inset-bottom, 0px)); left: 16px; right: 16px; height: 84px; border-radius: 32px; background: rgba(255,255,255,.15); backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,.10); display: flex; align-items: center; justify-content: space-around; padding: 0 12px; z-index: 10; }

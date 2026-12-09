@@ -25,10 +25,25 @@ import java.nio.charset.StandardCharsets;
  */
 public class CallActionReceiver extends BroadcastReceiver {
 
+    /** Actions on the ongoing-call row. They drive the page, which owns the
+        peer connection and the media tracks. */
+    public static final String ACTION_CALL_MUTE = "io.azolve.chat.CALL_MUTE";
+    public static final String ACTION_CALL_SPEAKER = "io.azolve.chat.CALL_SPEAKER";
+    public static final String ACTION_CALL_END = "io.azolve.chat.CALL_END";
+
     @Override
     public void onReceive(Context ctx, Intent intent) {
         if (intent == null) return;
         final String action = intent.getAction();
+
+        /* In-call controls. The process is alive for the whole call (the
+           foreground service guarantees it), so the page can be driven
+           directly. These used to not exist at all: the row said a call was
+           happening and offered nothing to do about it. */
+        if (ACTION_CALL_MUTE.equals(action)) { MainActivity.deliverCallAction("mute"); return; }
+        if (ACTION_CALL_SPEAKER.equals(action)) { MainActivity.deliverCallAction("speaker"); return; }
+        if (ACTION_CALL_END.equals(action)) { MainActivity.deliverCallAction("end"); return; }
+
         final String callId = intent.getStringExtra("callId");
         final String token = intent.getStringExtra("declineToken");
 

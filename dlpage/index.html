@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AZOLVE CHAT 1.1.32 — Download</title>
+<title>AZOLVE CHAT 1.1.33 — Download</title>
 <style>
   :root{
     --ink:#0b0d12; --card:#141821; --line:#242a36; --text:#eef1f7; --dim:#98a2b6;
@@ -65,38 +65,41 @@
     <div class="logo">AZ</div>
     <div>
       <h1>AZOLVE CHAT</h1>
-      <div class="sub">AZOLVE INFOTECH · Build 1.1.32</div>
+      <div class="sub">AZOLVE INFOTECH · Build 1.1.33</div>
     </div>
   </header>
 
   <div class="card">
-    <div class="ver"><span class="dot"></span>Latest build · 1.1.32</div>
+    <div class="ver"><span class="dot"></span>Latest build · 1.1.33</div>
     <h2>What changed in this build</h2>
     <ul>
-      <li><b>Live translation actually keeps up now.</b> The old build asked the speech provider for a new slice every three seconds, which is twenty requests a minute — far past the free tier's three-a-minute limit. The second slice was always rejected, so captions simply stopped. The server now paces itself per provider, tells the app how long to wait, and the app stretches its slice length instead of hammering. Captions arrive slower on the free tier but they keep arriving, and the badge shows which engine is doing the work.</li>
-      <li><b>You can tell a translation from a passthrough.</b> If the other person's speech came back unchanged — no provider, or the text was already in your language — the caption says so instead of pretending it was translated.</li>
-      <li><b>The ongoing call is now visible everywhere.</b> Android 12 and later quietly defers low-importance notifications for ten seconds and then files them under "Silent", which is why an active call had no indicator. The call notification now uses a proper importance level, is marked immediate, and carries a ticking timer. In the app, "Minimise call" finally does something: it drops to a floating card with the peer's name, a live duration and a pulsing dot, and the browser tab title counts up too.</li>
-      <li><b>Busy status is real.</b> When someone is on another call, their avatar shows an amber dot, their chat header reads "Busy · on a video call", the chat list shows a Busy chip, and ringing them warns you before the call is placed instead of silently failing.</li>
+      <li><b>Live translation now captions the other person, not you.</b> This was the real bug behind every earlier report. The caption engine was recording your own microphone, so each line it produced was your voice labelled "You" — which is why turning it on appeared to do nothing, and why the other side had to switch it on too before anything useful appeared. The app now records the incoming call audio, transcribes it, and shows it translated into your language. You speak Gujarati, they speak Hindi, and you read Hindi-to-Gujarati captions of what they actually said.</li>
+      <li><b>Captions no longer stop when you mute.</b> Muting used to tear the caption engine down. It now keeps running, because the audio being transcribed is theirs, not yours.</li>
+      <li><b>Captions start at the right speed.</b> The app asks the server for its speech-provider budget before it records anything and sizes its first slice to match, instead of discovering the limit through a rejected request. On the Groq engine in production that means near real-time lines; on a free-tier provider it means slower but continuous.</li>
+      <li><b>No duplicated lines.</b> If the other person also has translation on and their captions reach you relayed, those are suppressed once your own transcription of their audio is working, so a sentence never appears twice.</li>
+      <li><b>The caption card tells you which way it is translating.</b> It reads <code>THEM · HI → GU</code> with a pulsing dot while it is listening, and the live badge now shows their language pointing at yours.</li>
+      <li><b>The call indicator no longer disappears.</b> The foreground service was being stopped and restarted on every call-state change, so the notification flickered out the instant the call connected and the timer reset to zero. It is now started once when the call begins and stopped only when it ends, so the row stays put with a ticking chronometer.</li>
+      <li><b>The ongoing-call row is now usable.</b> It carries <b>Mute</b>, <b>Speaker</b> and <b>End call</b> buttons that work without reopening the app, and its second line reports "Microphone muted" or "Camera off" so you can see the real state at a glance.</li>
     </ul>
   </div>
 
   <div class="row">
-    <a class="dl" href="AZOLVE-CHAT-1.1.32.apk" download>
+    <a class="dl" href="AZOLVE-CHAT-1.1.33.apk" download>
       <div class="ic">
         <svg viewBox="0 0 24 24"><path d="M17.6 9.5h-1.2V6.2A4.4 4.4 0 0 0 12 1.8 4.4 4.4 0 0 0 7.6 6.2v3.3H6.4A1.9 1.9 0 0 0 4.5 11.4v7.3a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9v-7.3a1.9 1.9 0 0 0-1.9-1.9Zm-8.4-3.3A2.8 2.8 0 0 1 12 3.4a2.8 2.8 0 0 1 2.8 2.8v3.3H9.2Z"/></svg>
       </div>
       <div>
         <div class="t">Android APK</div>
-        <div class="m">3.3 MB · versionCode 42</div>
+        <div class="m">3.3 MB · versionCode 43</div>
       </div>
     </a>
-    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.32.zip" download>
+    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.33.zip" download>
       <div class="ic ios">
         <svg viewBox="0 0 24 24"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.9-3-.8-1.5 0-2.9.9-3.7 2.3-1.6 2.7-.4 6.8 1.1 9 .8 1.1 1.6 2.3 2.8 2.2 1.1 0 1.5-.7 2.9-.7s1.7.7 2.9.7 2-1.1 2.7-2.2c.9-1.2 1.2-2.4 1.2-2.5-.1 0-2.4-.9-2.4-3.6ZM14.1 5.6c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.8-.9 2.8 1 .1 2-.5 2.7-1.3Z"/></svg>
       </div>
       <div>
         <div class="t">iOS project</div>
-        <div class="m">705 KB · Xcode source zip</div>
+        <div class="m">706 KB · Xcode source zip</div>
       </div>
     </a>
   </div>
@@ -118,12 +121,12 @@
       Screen capture on Android always shows a system consent dialog — this is an Android requirement, not an app permission, and it cannot be skipped.
       While you are sharing, a <b>“Sharing your screen”</b> notification stays in the shade; it is what keeps the capture alive, and it goes away when you stop.
       If the button reports that screen sharing is not available, the device or the OS version does not support display capture.
-      Build 1.1.32 has been verified by static checks, APK inspection and server-side call tests; a physical-device pass is still recommended for the capture path.
+      Build 1.1.33 has been verified by static checks, APK inspection and server-side call tests; a physical-device pass is still recommended for the capture path.
       Live translation speed depends on which speech provider the server has keys for. On the Gemini free tier the quota is three requests a minute, so captions pace themselves at roughly one slice every twenty seconds. With a Groq key configured the same pipeline runs near real time.
     </p>
   </div>
 
-  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.32</code></footer>
+  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.33</code></footer>
 </div>
 </body>
 </html>

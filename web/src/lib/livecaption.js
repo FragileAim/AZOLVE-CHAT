@@ -172,7 +172,7 @@ function deviceEngine({ lang, onSegment, onStatus }) {
 }
 
 /* --------------------------- engine 2: server ----------------------------- */
-function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
+function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStart, source = 'mic' }) {
   let stopped = false;
   let paused = false;
   let recorder = null;
@@ -192,6 +192,14 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
   let nextSendAt = 0;
   const SLICE_MIN = 3000;
   const SLICE_MAX = 12000;
+
+  /* Start at the provider's real budget instead of discovering it by being
+     rejected. `/calls/live/status` publishes `minGapMs`; without it the first
+     slice was always 3 s even on a deployment that can only afford one request
+     every 21 s, so the opening sentence of every call was thrown away. */
+  if (Number(sliceStart) > 0) {
+    sliceMs = Math.max(SLICE_MIN, Math.min(SLICE_MAX, Math.round(Number(sliceStart))));
+  }
 
   const mime = (() => {
     const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
@@ -279,7 +287,10 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
     const attempts = [];
     let s = recStream;
     let tracks = liveAudio(s);
-    if (!tracks.length) {
+    if (!tracks.length && source === 'mic') {
+      /* Only the microphone path may re-acquire the microphone. Doing it for
+         the remote path would silently caption our own voice and label it as
+         the other person — the exact confusion this release removes. */
       log('call stream has no live audio track — re-acquiring the microphone');
       try {
         micFallback = await navigator.mediaDevices.getUserMedia({
@@ -290,7 +301,11 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
       } catch (e) { attempts.push('getUserMedia:' + (e?.name || e?.message || e)); }
     }
     if (tracks.length) {
-      if (tracks.length !== (s.getAudioTracks?.() || []).length) s = new MediaStream(tracks);
+      /* Always rebuild from the audio tracks alone. A remote WebRTC stream also
+         carries video, and handing it to MediaRecorder whole makes it encode
+         the video too — a silent CPU and bandwidth tax on every slice, and on
+         some devices the recorder refuses the stream outright. */
+      s = new MediaStream(tracks);
       const optsList = [
         mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : { audioBitsPerSecond: 32000 },
         mime ? { mimeType: mime } : null,
@@ -366,6 +381,7 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
  */
 export function startLiveCaption({
   stream, lang = 'en', targetLang = 'en', onSegment, onStatus, preferServer = false, silenceMs = 4000,
+  source = 'mic', sliceStart = 0,
 }) {
   const canServer = !!stream && recorderSupported();
   /* The on-device engine is tried first everywhere, including inside the
@@ -404,18 +420,19 @@ export function startLiveCaption({
     if (Date.now() < backoffUntil) return;
     clearWatchdog();
     try { current?.stop?.(); } catch { /* already gone */ }
-    log('server transcription engine starting:', reason);
+    log('server transcription engine starting:', reason, 'source=' + source);
     current = serverEngine({
-      stream, lang, targetLang,
+      stream, lang, targetLang, source, sliceStart,
       onSegment: seg => { heard = true; serverFailures = 0; onSegment?.(seg); },
       onStatus: st => {
-        onStatus?.({ ...st, reason });
+        onStatus?.({ ...st, reason, source });
         if (st.state !== 'error') return;
         serverFailures += 1;
         backoffUntil = Date.now() + Math.min(60000, 4000 * 2 ** Math.min(serverFailures, 4));
         /* The server cannot transcribe right now. If this device can, go back
-           to it rather than leaving the user with a dead feature. */
-        if (canDevice) {
+           to it rather than leaving the user with a dead feature. Never for the
+           remote path: the device engine can only hear the microphone. */
+        if (canDevice && source === 'mic') {
           log('server transcription failed, falling back to the device engine:', st.error);
           try { current?.stop?.(); } catch { /* noop */ }
           current = deviceEngine({
@@ -429,7 +446,12 @@ export function startLiveCaption({
     });
   }
 
-  if (canDevice) {
+  /* The remote path always uses the server: the Web Speech API has no way to
+     accept a MediaStream, it only ever listens to the default microphone. */
+  if (source === 'remote') {
+    if (canServer) startServer('remote-audio');
+    else onStatus?.({ state: 'unsupported', engine: 'none', source });
+  } else if (canDevice) {
     log('on-device recognition available; starting there first');
     current = deviceEngine({
       lang,
@@ -445,11 +467,12 @@ export function startLiveCaption({
     startServer('no-device-engine');
   } else {
     log('no caption engine available');
-    onStatus?.({ state: 'unsupported', engine: 'none' });
+    onStatus?.({ state: 'unsupported', engine: 'none', source });
   }
 
   return {
     kind: 'auto',
+    source,
     get engine() { return current?.kind || 'none'; },
     pause() { paused = true; clearWatchdog(); try { current?.pause?.(); } catch { /* noop */ } },
     resume() {
@@ -465,6 +488,32 @@ export function startLiveCaption({
       current = null;
     },
   };
+}
+
+/* ---------------------------------------------------------------------------
+   How much audio the provider can afford per request.
+   ---------------------------------------------------------------------------
+   The server knows its own rate limit; the client used to have no way to ask.
+   One call at the start of a conversation is enough, and it means the very
+   first slice is already the right length instead of being rejected.
+--------------------------------------------------------------------------- */
+let budgetCache = { at: 0, value: null };
+
+export async function fetchSpeechBudget({ maxAgeMs = 60000 } = {}) {
+  if (budgetCache.value && Date.now() - budgetCache.at < maxAgeMs) return budgetCache.value;
+  try {
+    const out = await api('/calls/live/status');
+    const value = {
+      engine: out?.speechEngine || null,
+      canTranscribe: !!out?.canTranscribe,
+      minGapMs: Number(out?.minGapMs) || 0,
+      providers: Array.isArray(out?.providers) ? out.providers : [],
+    };
+    budgetCache = { at: Date.now(), value };
+    return value;
+  } catch {
+    return { engine: null, canTranscribe: false, minGapMs: 0, providers: [] };
+  }
 }
 
 /** Translate a transcript that the device already recognised. */

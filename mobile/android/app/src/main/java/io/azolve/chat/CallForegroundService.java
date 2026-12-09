@@ -64,6 +64,9 @@ public class CallForegroundService extends Service {
     private static volatile boolean lastVideo;
     private static volatile boolean lastMic = true;
     private static volatile boolean lastCam;
+    /** Live state shown on the row. Separate from the FGS type flags above. */
+    private static volatile boolean micOn = true;
+    private static volatile boolean camOn;
 
     /** When the call connected, so the notification can tick up a live timer. */
     private long startedAt;
@@ -83,6 +86,8 @@ public class CallForegroundService extends Service {
         lastVideo = video;
         lastMic = mic;
         lastCam = cam;
+        micOn = mic;
+        camOn = cam;
         lastPeer = peer == null ? "" : peer;
         try {
             Intent i = new Intent(ctx, CallForegroundService.class);
@@ -129,6 +134,31 @@ public class CallForegroundService extends Service {
             ctx.startService(i);
         } catch (Throwable t) {
             android.util.Log.w("AzolveCall", "could not stop call service: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Re-post the row with the current microphone and camera state.
+     *
+     * <p>Called from the page whenever mute or the camera changes. The row is
+     * the only place either is visible while the app is in the background, so
+     * it must not keep claiming a healthy call while the microphone is off.
+     */
+    public static void refreshState(Context ctx, boolean mic, boolean cam) {
+        if (!running) return;
+        micOn = mic;
+        camOn = cam;
+        try {
+            Intent i = new Intent(ctx, CallForegroundService.class);
+            i.setAction(ACTION_START);
+            i.putExtra(EXTRA_VIDEO, lastVideo);
+            i.putExtra(EXTRA_MIC, lastMic);
+            i.putExtra(EXTRA_CAM, lastCam);
+            i.putExtra(EXTRA_PEER, lastPeer);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveCall", "could not refresh call state: " + t.getMessage());
         }
     }
 
@@ -224,6 +254,15 @@ public class CallForegroundService extends Service {
         nm.createNotificationChannel(ch);
     }
 
+    /** PendingIntent that fires one of the in-call notification actions. */
+    private PendingIntent broadcast(String action, int reqCode) {
+        Intent i = new Intent(this, CallActionReceiver.class);
+        i.setAction(action);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(this, reqCode, i, flags);
+    }
+
     private Notification build(String peer, boolean video) {
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -235,11 +274,18 @@ public class CallForegroundService extends Service {
                 ? (video ? "Video call in progress" : "Call in progress")
                 : (video ? "Video call with " + peer : "Call with " + peer);
 
+        /* Say what the call is actually doing. "Tap to return to the call" was
+           the only line, so a muted microphone and a dead one looked the same. */
+        StringBuilder state = new StringBuilder();
+        state.append(micOn ? "Microphone on" : "Microphone muted");
+        if (video) state.append(camOn ? " \u00b7 Camera on" : " \u00b7 Camera off");
+        state.append(" \u00b7 Tap to return");
+
         Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(this, CHANNEL)
                 : new Notification.Builder(this);
         b.setContentTitle(title)
-                .setContentText("Tap to return to the call")
+                .setContentText(state.toString())
                 .setSmallIcon(R.drawable.ic_notification_call)
                 .setColor(AzolveMessagingService.BRAND)
                 .setContentIntent(pi)
@@ -272,10 +318,25 @@ public class CallForegroundService extends Service {
         Bitmap mark = AzolveMessagingService.largeIcon(this);
         if (mark != null) b.setLargeIcon(mark);
 
-        /* One tap target that says what it does, instead of relying on the user
-           guessing that the body is tappable. */
+        /* Real controls, not just a label. The row used to offer one "Return to
+           call" tap target and nothing else, so from the shade there was no way
+           to mute or hang up — the only way to act on a call was to bring the
+           whole app back to the foreground. */
         b.addAction(new Notification.Action.Builder(
-                Icon.createWithResource(this, R.drawable.ic_action_open), "Return to call", pi).build());
+                Icon.createWithResource(this,
+                        micOn ? R.drawable.ic_action_mic : R.drawable.ic_action_mic_off),
+                micOn ? "Mute" : "Unmute",
+                broadcast(CallActionReceiver.ACTION_CALL_MUTE, 11)).build());
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_action_speaker),
+                "Speaker",
+                broadcast(CallActionReceiver.ACTION_CALL_SPEAKER, 12)).build());
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_action_decline),
+                "End call",
+                broadcast(CallActionReceiver.ACTION_CALL_END, 13)).build());
+        b.addAction(new Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_action_open), "Return", pi).build());
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) b.setVisibility(Notification.VISIBILITY_PUBLIC);
         return b.build();

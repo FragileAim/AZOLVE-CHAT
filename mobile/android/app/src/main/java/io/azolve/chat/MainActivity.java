@@ -58,6 +58,24 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
 
+    /** Called by CallActionReceiver for the in-call notification buttons. */
+    public static void deliverCallAction(String kind) {
+        MainActivity a = current;
+        if (a == null) return;
+        a.runOnUiThread(() -> a.applyCallAction(kind));
+    }
+
+    private void applyCallAction(String kind) {
+        if (kind == null) return;
+        String js = "window.__azolveCallAction&&window.__azolveCallAction('"
+                + kind.replace("'", "") + "')";
+        try {
+            if (web != null) web.evaluateJavascript(js, null);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveCall", "call action failed: " + t.getMessage());
+        }
+    }
+
     /**
      * Bundled, fully offline build (VITE_DEMO=1) used when no live server is configured.
      *
@@ -232,7 +250,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.32");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.33");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }

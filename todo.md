@@ -370,3 +370,54 @@ Calls and messages were the same shape, the Accept/Decline actions borrowed
   the throttled state.
 - Download page deployed; index.html 200/8238, APK 200/3,422,318,
   iOS zip 200/722,116 — all byte-exact against the local artefacts.
+
+# Release 1.1.33 — live translation that reads the *other* person, and a call indicator you cannot miss
+
+## Diagnosis (from reading the code, not guessing)
+- [x] D1. Live captions capture `streamRef` — the LOCAL microphone. Every caption
+      is your own speech, labelled "You". To read the other person they must
+      also have live translation switched on. That is the defect: you turn on
+      "live translation" to understand *them* and get yourself back.
+- [x] D2. The caption effect is gated on `!muted`, so muting yourself stops the
+      engine and you can no longer read anything at all.
+- [x] D3. The client never calls `/calls/live/status`, so it never learns the
+      provider's `minGapMs` and always starts at a 3 s slice.
+- [x] D4. `setNativeInCall` is called from an effect whose deps include `phase`,
+      so going connecting -> active runs the cleanup (`setNativeInCall(false)`,
+      which STOPS the foreground service and removes the notification) before
+      starting it again. The notification flickers out and the chronometer
+      resets to zero.
+- [x] D5. The ongoing-call notification is informational only: no mute, no
+      speaker, no end. Nothing to do from the shade.
+
+## Tasks — live translation
+- [x] L1. `livecaption.js`: `source: 'remote' | 'mic'`; record the remote audio
+      track when remote (Web Speech cannot read a MediaStream, so remote always
+      uses the server engine).
+- [x] L2. Strip video tracks before recording — a remote stream carries video
+      and MediaRecorder would otherwise encode it too.
+- [x] L3. `fetchSpeechBudget()`: read `/calls/live/status` and seed the slice
+      length from `minGapMs` so the first slice is already correctly paced.
+- [x] L4. CallStage: remote engine is primary; mic + relay is the fallback when
+      remote capture cannot start.
+- [x] L5. Captions keep running while muted.
+- [x] L6. Suppress relayed peer captions once the local remote engine is
+      producing lines, so nothing appears twice.
+- [x] L7. Caption card: speaker, language pair, "translated"/"untranslated",
+      source line. Panel: labelled history, engine, pacing.
+
+## Tasks — call indicator
+- [x] C1. Split the `setNativeInCall` effect so a phase change never stops the
+      service; only unmount or a real hangup does.
+- [x] C2. Notification actions: Mute, Speaker, End call — real broadcasts that
+      drive the page.
+- [x] C3. Notification reflects mic/camera state and re-posts on change.
+- [x] C4. In-app banner when notifications are blocked, with a button to open
+      the system settings.
+
+## Release
+- [x] R1. Version bumps to 1.1.33 (package.json, gradle 43, pbxproj, UA).
+- [x] R2. New verification suite for both fixes.
+- [x] R3. Regression suites.
+- [x] R4. Build web + APK + iOS zip.
+- [ ] R5. Commit, push, Render, dlpage, deploy, deliver.

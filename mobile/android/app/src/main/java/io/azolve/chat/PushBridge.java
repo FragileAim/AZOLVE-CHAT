@@ -432,6 +432,24 @@ public class PushBridge {
         }
     }
 
+    /**
+     * Mic and camera state for the ongoing-call notification.
+     *
+     * <p>The row is the only place either is visible while the app is in the
+     * background, so it has to say "microphone muted" rather than always
+     * claiming a healthy call.
+     */
+    @JavascriptInterface
+    public String setCallState(boolean mic, boolean cam) {
+        try {
+            CallForegroundService.refreshState(activity, mic, cam);
+            return "ok";
+        } catch (Throwable e) {
+            Log.w(TAG, "setCallState failed: " + e.getMessage());
+            return "error:" + e.getMessage();
+        }
+    }
+
     /** Whether the call service is currently holding the process alive. */
     @JavascriptInterface
     public boolean inCall() {

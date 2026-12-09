@@ -240,6 +240,20 @@ export function nativeInCall() {
   }
 }
 
+/* Mic and camera state for the ongoing-call row. While the app is in the
+   background that row is the only place either is visible, so it has to say
+   whether you are muted rather than always claiming a healthy call. */
+export function setNativeCallState({ mic = true, cam = false } = {}) {
+  try {
+    const b = androidBridge();
+    if (!b?.setCallState) return false;
+    b.setCallState(!!mic, !!cam);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /* ---------------------------------------------------------------------------
    Native shell status, and the exact system dialogs that fix it
    ---------------------------------------------------------------------------

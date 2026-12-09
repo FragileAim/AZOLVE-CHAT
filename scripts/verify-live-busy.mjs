@@ -268,8 +268,8 @@ const read = (rel) => {
     /setPriority\(Notification\.PRIORITY_LOW\)/.test(svc));
   check('the notification ticks up a live call timer',
     /setUsesChronometer\(true\)/.test(svc));
-  check('the notification has a Return-to-call action',
-    /"Return to call"/.test(svc));
+  check('the notification has a Return action',
+    /"Return"/.test(svc));
   check('the service can be refreshed when the peer name arrives',
     /public static void refresh\(/.test(svc));
 

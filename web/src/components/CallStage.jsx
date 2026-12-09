@@ -7,7 +7,7 @@ import { getSocket } from '../lib/socket.js';
 import { fmtDur, startRing, stopRing, blip, meterStream, listDevices, stopStream } from '../lib/callkit.js';
 import { langOf } from '../lib/i18n.js';
 import { useSpeech, speak } from '../lib/speech.js';
-import { startLiveCaption } from '../lib/livecaption.js';
+import { startLiveCaption, fetchSpeechBudget } from '../lib/livecaption.js';
 import { SpeakingBars } from './Hear.jsx';
 import { getIceConfig, toRtcConfig, readQuality } from '../lib/rtc.js';
 
@@ -27,7 +27,7 @@ const liveReasonText = (code, detail) =>
   LIVE_REASON[code] || detail || code || 'unknown error';
 
 
-import { setNativeInCall } from '../lib/fcm.js';
+import { setNativeInCall, setNativeCallState } from '../lib/fcm.js';
 import { setNativeSpeaker, setNativeCallAudio, nativeSpeakerAvailable } from '../lib/native.js';
 import {
   nativeScreenAvailable, startNativeScreen, stopNativeScreen,
@@ -150,6 +150,10 @@ function CallStageInner({ call, onClose, onRedial }) {
      always mounted, so there is always a sink for remote audio. */
   const remoteAudioRef = useRef(null);
   const remoteStreamRef = useRef(null);
+  /* True once the remote-audio caption engine has produced a real line. It is
+     what stops the peer's relayed captions from appearing a second time next to
+     the ones we transcribed ourselves. */
+  const remoteOkRef = useRef(false);
   const pcRef = useRef(null);
   const pcPromiseRef = useRef(null);
   const streamRef = useRef(null);
@@ -223,10 +227,14 @@ function CallStageInner({ call, onClose, onRedial }) {
   const speakLine = useCallback(async (text, lang) => {
     if (!sp.supported || !text) return;
     speakingRef.current = true;
-    liveRef.current?.pause?.();
+    /* The remote-audio engine hears the speaker, not the room, so reading a
+       translation aloud cannot feed back into it. Only the microphone path has
+       to be paused while the voice plays. */
+    const pausing = liveRef.current?.source !== 'remote';
+    if (pausing) liveRef.current?.pause?.();
     try { await speak({ text, lang: lang || 'en', id: 'live-caption' }); } catch { /* engine refused */ }
     speakingRef.current = false;
-    if (liveRef.current && !speakingRef.current) liveRef.current.resume?.();
+    if (pausing && liveRef.current) liveRef.current.resume?.();
   }, [sp.supported]);
 
   const addCaption = useCallback((c) => {
@@ -508,6 +516,11 @@ function CallStageInner({ call, onClose, onRedial }) {
          or read aloud — that was the whole "it stays on after I switch it
          off" complaint. */
       if (!liveOnRef.current) return;
+      /* We are transcribing the peer's audio ourselves now, so a relayed
+         speech caption would be the same sentence a second time, in a
+         different translation. Typed captions have no `source` field and are
+         always shown — those are deliberate messages, not a duplicate stream. */
+      if (source && remoteOkRef.current) return;
       /* The server now tells us whether the line it sent is a real translation
          or a passthrough of the transcript. Trust that flag instead of assuming
          every incoming line was translated. */
@@ -556,79 +569,172 @@ function CallStageInner({ call, onClose, onRedial }) {
   }, [peerId, callId, simulated, ensurePC, flushIce, video, addCaption]);
 
   /* ------------------------- live translation loop ------------------------ */
-  /* Runs for the whole connected call. The engine picks itself: on-device
-     recognition where the browser has it, otherwise short mic slices are
-     transcribed and translated on the server. */
+  /* -------------------------------------------------------------------------
+     Captions of the OTHER person, in your language.
+     -------------------------------------------------------------------------
+     This engine used to record `streamRef` — our own microphone. Every caption
+     was therefore our own voice, labelled "You". To read the other person they
+     had to switch live translation on too, and muting ourselves stopped the
+     engine so we could read nothing at all. That is the report "live
+     translation is not functioning properly".
+
+     It now records the REMOTE audio track — what actually comes out of the
+     speaker — and translates that into our language. That is what live
+     translation means from the listener's side: it needs nothing from the
+     other person's settings, it works against an older build, and there is no
+     acoustic echo to filter because we read the decoded stream rather than the
+     room.
+
+     The microphone path is kept as a fallback for the case where the remote
+     track never arrives; it relays through the server to the peer, which is
+     what this build did for every call before.
+  ------------------------------------------------------------------------- */
   useEffect(() => {
-    if (phase !== 'active' || !liveOn || muted) {
+    if (phase !== 'active' || !liveOn) {
       liveRef.current?.stop?.();
       liveRef.current = null;
+      remoteOkRef.current = false;
       setLiveStatus({ state: liveOn ? 'idle' : 'off', engine: null });
       return undefined;
     }
     const myLang = user.language || 'en';
     const theirLang = call.peer?.language || 'en';
     let cancelled = false;
-
-    /* Captions are an enhancement, never a dependency. A throw in here used to
-       propagate out of the effect and unmount the entire call stage — the
-       "screen goes blank when I pick up" report. Whatever goes wrong, the call
-       itself must keep rendering. */
     let engine = { stop() {} };
-    try {
-      engine = startLiveCaption({
-      stream: streamRef.current,
-      lang: myLang,
-      targetLang: theirLang,
-      onStatus: st => { if (!cancelled) setLiveStatus(st); },
-      onSegment: seg => {
-        if (cancelled || !seg?.final) return;
-        const source = String(seg.source || '').trim();
-        if (!source) return;
+    let micEngine = null;
+    let pollTimer = null;
+    let pollCount = 0;
+    let remoteStarted = false;
+    let budget = null;
 
-        /* Did we just hear this from the peer? Then it is our microphone
-           picking up their speaker, not us speaking. Dropping it is what stops
-           the "captions appear on their own" behaviour. */
-        const norm = source.toLowerCase().replace(/\s+/g, ' ');
-        const seen = peerLinesRef.current.get(norm);
-        if (seen && Date.now() - seen < 20000) {
-          console.debug('[live-caption] dropped echo of peer line');
-          return;
-        }
+    const stopAll = () => {
+      try { engine?.stop?.(); } catch { /* already gone */ }
+      try { micEngine?.stop?.(); } catch { /* already gone */ }
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    };
 
-        const socket = getSocket();
-        if (seg.engine === 'device') {
-          /* Show what we heard immediately, so the speaker can see the engine is
-             alive, then let the translated line replace it a moment later. */
-          addCaption({ source, text: source, srcLang: myLang, lang: myLang, mine: true, provisional: true });
-          /* the server translates and fans the line out to both sides */
-          socket?.emit('call:speech', { to: peerId, callId, text: source, lang: myLang });
-        } else {
-          const translated = seg.translated || source;
-          /* Only claim "translated" when it genuinely differs from what was
-             said. A provider that handed the sentence back is not a
-             translation, and the badge must not say otherwise. */
-          const reallyTranslated = seg.translatedByProvider !== false
-            && translated.trim() !== source.trim();
-          const payload = {
-            source, text: translated,
-            srcLang: seg.srcLang || myLang, lang: theirLang,
-            translated: reallyTranslated,
-            unavailable: !reallyTranslated && (seg.srcLang || myLang) !== theirLang,
-          };
-          socket?.emit('call:caption', { to: peerId, callId, ...payload });
-          addCaption({ ...payload, mine: true });
-        }
-      },
-    });
-    } catch (err) {
-      console.warn('[call] live captions could not start:', err?.message || err);
-      if (!cancelled) setLiveStatus({ state: 'error', engine: null, error: String(err?.message || err) });
-      return undefined;
-    }
-    liveRef.current = engine;
-    return () => { cancelled = true; engine.stop?.(); liveRef.current = null; };
-  }, [phase, liveOn, muted, peerId, callId, user.language, call.peer?.language, addCaption]);
+    /* The old path: our microphone, transcribed on the server, relayed to the
+       peer, and the peer's relayed lines shown here. Only used when the remote
+       track cannot be captured. */
+    const startMicFallback = (reason) => {
+      if (cancelled || micEngine) return;
+      console.debug('[live-caption] remote capture unavailable, using the microphone:', reason);
+      try {
+        micEngine = startLiveCaption({
+          stream: streamRef.current,
+          lang: myLang,
+          targetLang: theirLang,
+          source: 'mic',
+          sliceStart: budget?.minGapMs || 0,
+          onStatus: st => { if (!cancelled) setLiveStatus({ ...st, source: 'mic' }); },
+          onSegment: seg => {
+            if (cancelled || !seg?.final) return;
+            const source = String(seg.source || '').trim();
+            if (!source) return;
+            /* Did we just hear this from the peer? Then it is our microphone
+               picking up their speaker, not us speaking. */
+            const norm = source.toLowerCase().replace(/\s+/g, ' ');
+            const seen = peerLinesRef.current.get(norm);
+            if (seen && Date.now() - seen < 20000) return;
+
+            const socket = getSocket();
+            if (seg.engine === 'device') {
+              addCaption({ source, text: source, srcLang: myLang, lang: myLang, mine: true, provisional: true });
+              socket?.emit('call:speech', { to: peerId, callId, text: source, lang: myLang });
+            } else {
+              const translated = seg.translated || source;
+              const reallyTranslated = seg.translatedByProvider !== false
+                && translated.trim() !== source.trim();
+              const payload = {
+                source, text: translated,
+                srcLang: seg.srcLang || myLang, lang: theirLang,
+                translated: reallyTranslated,
+                unavailable: !reallyTranslated && (seg.srcLang || myLang) !== theirLang,
+              };
+              socket?.emit('call:caption', { to: peerId, callId, ...payload });
+              addCaption({ ...payload, mine: true });
+            }
+          },
+        });
+        liveRef.current = micEngine;
+      } catch (err) {
+        console.warn('[call] live captions could not start:', err?.message || err);
+        if (!cancelled) setLiveStatus({ state: 'error', engine: null, error: String(err?.message || err) });
+      }
+    };
+
+    const startRemote = () => {
+      if (cancelled || remoteStarted) return;
+      const remote = remoteStreamRef.current;
+      const audio = (remote?.getAudioTracks?.() || []).filter(t => t.readyState === 'live');
+      if (!audio.length) {
+        /* `ontrack` often fires after the call is already "active", so the
+           track is not there on the first tick. Wait for it rather than
+           declaring the feature broken. */
+        pollCount += 1;
+        if (pollCount > 40) { startMicFallback('no-remote-track'); return; }
+        pollTimer = setTimeout(startRemote, 700);
+        return;
+      }
+      remoteStarted = true;
+      try {
+        engine = startLiveCaption({
+          stream: remote,
+          /* They speak their language; we read ours. */
+          lang: theirLang,
+          targetLang: myLang,
+          source: 'remote',
+          sliceStart: budget?.minGapMs || 0,
+          onStatus: st => {
+            if (cancelled) return;
+            setLiveStatus({ ...st, source: 'remote' });
+            /* Only give up on remote capture if it never produced a line. A
+               transient provider hiccup must not swap us onto the microphone
+               and start captioning ourselves. */
+            if (st.state === 'error' && !remoteOkRef.current) startMicFallback(st.error);
+          },
+          onSegment: seg => {
+            if (cancelled || !seg?.final) return;
+            const source = String(seg.source || '').trim();
+            if (!source) return;
+            remoteOkRef.current = true;
+            const translated = String(seg.translated || source).trim() || source;
+            const reallyTranslated = seg.translatedByProvider !== false
+              && translated !== source;
+            addCaption({
+              source,
+              text: translated,
+              srcLang: seg.srcLang || theirLang,
+              lang: myLang,
+              translated: reallyTranslated,
+              unavailable: !reallyTranslated && (seg.srcLang || theirLang) !== myLang,
+              mine: false,
+              engine: seg.engine,
+            });
+          },
+        });
+        liveRef.current = engine;
+      } catch (err) {
+        console.warn('[call] remote captions could not start:', err?.message || err);
+        startMicFallback(String(err?.message || err));
+      }
+    };
+
+    /* One request tells us how much audio the provider can afford, so the very
+       first slice is already the right length instead of being rejected. */
+    (async () => {
+      try { budget = await fetchSpeechBudget(); } catch { budget = null; }
+      if (!cancelled) startRemote();
+    })();
+
+    return () => {
+      cancelled = true;
+      stopAll();
+      liveRef.current = null;
+      remoteOkRef.current = false;
+    };
+  }, [phase, liveOn, peerId, callId, user.language, call.peer?.language, addCaption]);
 
   /* ------------------------------- ringing ------------------------------- */
   /* ---------------------------------------------------------------------------
@@ -643,11 +749,35 @@ function CallStageInner({ call, onClose, onRedial }) {
      it is told here — from the moment media is actually flowing until the call
      ends or the stage unmounts. On the web this is a no-op.
   ------------------------------------------------------------------------- */
+  /* The service is started once, when the call reaches connecting, and stopped
+     only when the stage unmounts or the call really ends.
+
+     It used to be driven by an effect whose dependencies included `phase`, so
+     going connecting -> active ran the cleanup — `setNativeInCall(false)`,
+     which STOPS the foreground service and removes the notification — and then
+     started it again a moment later. The ongoing-call row flickered out and its
+     chronometer reset to zero, which is exactly what "no notification or
+     indicator is displayed" looks like. The peer name is pushed separately
+     through `refresh()` so a late name no longer restarts anything. */
+  const liveCall = phase === 'active' || phase === 'connecting';
   useEffect(() => {
-    if (phase !== 'active' && phase !== 'connecting') return undefined;
+    if (!liveCall) return undefined;
     setNativeInCall(true, { video, peer: call.peer?.displayName || '' });
     return () => setNativeInCall(false);
-  }, [phase, video, call.peer?.displayName]);
+  }, [liveCall]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Name and media type can resolve after the service is already up. */
+  useEffect(() => {
+    if (!liveCall) return;
+    setNativeInCall(true, { video, peer: call.peer?.displayName || '' });
+  }, [liveCall, video, call.peer?.displayName]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* Mute and camera state belong on the ongoing-call row too: it is the only
+     place to see them while the app is in the background. */
+  useEffect(() => {
+    if (!liveCall) return;
+    setNativeCallState({ mic: !muted, cam: video && camOn });
+  }, [liveCall, muted, video, camOn]);
 
   /* Mobile browsers can refuse the first programmatic play(). A tap anywhere
      on the call screen retries it, so the audio never stays stuck silent. */
@@ -1246,6 +1376,28 @@ function CallStageInner({ call, onClose, onRedial }) {
      Both the state and the effect live at the top of the component with the
      other hooks \u2014 see the note there.
   ------------------------------------------------------------------------- */
+  /* ---------------------------------------------------------------------------
+     Notification buttons from the Android shade
+     ---------------------------------------------------------------------------
+     The ongoing-call row carries Mute, Speaker and End. A BroadcastReceiver
+     cannot reach the peer connection, so it evaluates
+     `window.__azolveCallAction('mute'|'speaker'|'end')` in the page. The
+     handlers are recreated every render, so they are held in a ref rather than
+     re-registering the global on every keystroke.
+  ------------------------------------------------------------------------- */
+  const callActionsRef = useRef({});
+  callActionsRef.current = { mute: toggleMute, speaker: toggleSpeaker, end: hangup };
+  useEffect(() => {
+    const handler = (kind) => {
+      const fn = callActionsRef.current?.[kind];
+      if (typeof fn === 'function') fn();
+    };
+    window.__azolveCallAction = handler;
+    return () => {
+      if (window.__azolveCallAction === handler) delete window.__azolveCallAction;
+    };
+  }, []);
+
   const peerAvatar = call.peer?.avatar;
   const lastCap = captions[captions.length - 1];
   /* The caption card is part of live translation, so it disappears with it.
@@ -1256,6 +1408,12 @@ function CallStageInner({ call, onClose, onRedial }) {
     ? (capLine.mine ? 'You' : (call.peer?.displayName || 'They').split(' ')[0])
     : '';
   const capLang = capLine ? langOf(capLine.lang || 'en').code?.toUpperCase() : '';
+  const capSrcLang = capLine ? langOf(capLine.srcLang || 'en').code?.toUpperCase() : '';
+  /* The pair, not just the destination. "HI" alone never told you whether the
+     line had actually been translated or simply passed through. */
+  const capPair = capLine && capSrcLang && capLang && capSrcLang !== capLang
+    ? `${capSrcLang} \u2192 ${capLang}`
+    : capLang;
 
   /* While live captions are still warming up the badge stays an icon. Only a
      real state — listening, or a failure worth reading — earns a line of text,
@@ -1374,7 +1532,7 @@ function CallStageInner({ call, onClose, onRedial }) {
         {showLiveText && (
           <span>
             {liveStatus.state === 'listening'
-              ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}${liveEngineLabel ? ` · ${liveEngineLabel}` : ''}`
+              ? `Live · ${peerLang.code?.toUpperCase()} → ${langOf(user.language).code?.toUpperCase()}${liveEngineLabel ? ` · ${liveEngineLabel}` : ''}`
               : liveStatus.state === 'throttled'
                 ? `Live · pacing ${Math.max(1, Math.round((liveStatus.retryAfterMs || 0) / 1000))}s`
                 : liveStatus.state === 'error'
@@ -1418,11 +1576,12 @@ function CallStageInner({ call, onClose, onRedial }) {
       {phase === 'active' && capLine && (
         <div className="ux-call-caps" onClick={() => setPanel(p => p === 'captions' ? null : 'captions')} role="status" aria-live="polite">
           <div className="lbl">
-            {capWho} · {capLang}
+            <span className={`cap-dot ${liveStatus.state === 'listening' ? 'on' : ''}`} aria-hidden />
+            {capWho} · {capPair}
             {capLine.provisional
               ? ' · listening…'
               : capLine.translated === false
-                ? (capLine.unavailable ? ' · translation unavailable' : '')
+                ? (capLine.unavailable ? ' · untranslated' : '')
                 : ' · translated'}
           </div>
           <p>{capLine.text}</p>
@@ -1461,7 +1620,7 @@ function CallStageInner({ call, onClose, onRedial }) {
           {panel === 'options' ? (
             <div className="bd">
               <div className="ux-call-cap" style={{ cursor: 'default' }}>
-                <span className="tx"><b style={{ fontSize: 14 }}>Live translation</b><em>Captions appear in the other person's language.</em></span>
+                <span className="tx"><b style={{ fontSize: 14 }}>Live translation</b><em>Captions of what they say, translated into your language.</em></span>
                 <button className={`ux-tgl ${liveOn ? 'on' : ''}`} onClick={toggleLive} aria-label="Live translation"><i /></button>
               </div>
               <div className="ux-call-cap" style={{ cursor: 'default' }}>
