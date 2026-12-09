@@ -420,4 +420,38 @@ Calls and messages were the same shape, the Accept/Decline actions borrowed
 - [x] R2. New verification suite for both fixes.
 - [x] R3. Regression suites.
 - [x] R4. Build web + APK + iOS zip.
-- [ ] R5. Commit, push, Render, dlpage, deploy, deliver.
+- [x] R5. Commit, push, Render, dlpage, deploy, deliver.
+
+## Release 1.1.33 — build & verification log
+- `node scripts/verify-caption-indicator.mjs` — ALL CHECKS PASSED (35). Covers:
+  remote source plumbing, server-only remote path, no mic fallback on the remote
+  path, audio-tracks-only rebuild, `fetchSpeechBudget`, `sliceStart` seeding,
+  `stream: remote`, `lang: theirLang / targetLang: myLang`, mute no longer
+  gating captions, late-track polling, relay dedupe, `capPair`, badge direction,
+  panel copy, `liveCall` boolean, no phase-keyed stop, Mute/Speaker/End actions,
+  mic+camera state text, `refreshState`, receiver forwarding,
+  `window.__azolveCallAction`, `setCallState`, plus live `/api/calls/live/status`
+  (minGapMs > 0, speechEngine, canTranscribe) and `/api/health`, and built-bundle
+  assertions.
+- `verify-call-fixes.mjs` — ALL CHECKS PASSED (8).
+- `verify-call-controls.mjs` — ALL CHECKS PASSED (35/35), gradle 43 / 1.1.33.
+- `verify-native-fixes.mjs` — ALL CHECKS PASSED.
+- `verify-notifications.mjs` — PASSED, 62 checks, APK is 1.1.33.
+- `verify-screen-share.mjs` — PASSED, 62 checks.
+- `verify-live-busy.mjs` — ALL CHECKS PASSED.
+- APK: `outputs/AZOLVE-CHAT-1.1.33.apk`, 3,426,434 bytes, versionCode 43,
+  versionName 1.1.33, minSdk 24, targetSdk 34, signed with
+  `d323377cf2d1a9393085eb55d294c94a41955a4e060a55991f76342e62957e31`
+  (unchanged since 1.1.26 — upgrades in place).
+- iOS: `outputs/AZOLVE-CHAT-iOS-1.1.33.zip`, 722,932 bytes,
+  MARKETING_VERSION 1.1.33 in both configurations, CURRENT_PROJECT_VERSION 43,
+  public/ synced from the 1.1.33 web build.
+- Commit `2a2d71a` pushed to `main` (cef145f..2a2d71a).
+- Render `AZOLVE-CHAT` live: `/api/health` returns `version: 1.1.33`,
+  `speech: groq:whisper-large-v3-turbo`, `canTranscribe: true`.
+- Production bundle `/assets/index-DY4cOI-6.js` is 605,712 bytes — byte-identical
+  to the local build — and contains `getAudioTracks`, `remote-audio`,
+  `__azolveCallAction`, `cap-dot` and `setCallState`.
+- Download page deployed to
+  `https://sites.super.myninja.ai/b6cb93c9-8b0d-462c-b5b1-8cd45e4a211d/fa6b8e61/index.html`;
+  index.html 200/8,886, APK 200/3,426,434, iOS zip 200/722,932 — all byte-exact.
