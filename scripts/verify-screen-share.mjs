@@ -16,7 +16,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dirname, '..');
-const apk = process.argv[2] || path.join(root, 'outputs', 'AZOLVE-CHAT-1.1.30.apk');
+/* The default APK path follows package.json so a release bump does not make
+   this suite look at last release's file. */
+const apk = process.argv[2]
+  || path.join(root, 'outputs', `AZOLVE-CHAT-${JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version}.apk`);
 
 let pass = 0;
 const fails = [];

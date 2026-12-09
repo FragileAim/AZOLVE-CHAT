@@ -16,6 +16,7 @@ import { getIceConfig, toRtcConfig, readQuality } from '../lib/rtc.js';
    the UI never has to guess, but a code is not a sentence. */
 const LIVE_REASON = {
   quota: 'The translation service is busy right now. It will pick up again in a moment.',
+  throttled: 'Live translation is pacing itself to stay inside the free speech quota. Captions arrive a little slower.',
   'no-speech-provider': 'Live translation is not switched on for this server yet.',
   'provider-failed': 'The translation service could not hear that. Check the microphone and try again.',
   unsupported: 'This browser has no speech engine. Use the AZOLVE app or Chrome.',
@@ -114,6 +115,25 @@ function CallStageInner({ call, onClose, onRedial }) {
   /* Who ended the call, why, and how long it ran. Kept together so the ended
      screen can answer the only question people have at that moment. */
   const [endInfo, setEndInfo] = useState(null);
+
+  /* The browser tab title is the only "indicator" a web build has, and it used
+     to stay "AZOLVE CHAT" for the whole call. Put the peer and the running time
+     into it so a minimised or backgrounded tab still says a call is live. */
+  const baseTitleRef = useRef(null);
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    if (baseTitleRef.current == null) baseTitleRef.current = document.title;
+    const peer = call.peer?.displayName || 'Unknown';
+    const label = phase === 'active' ? `${fmtDur(seconds)} · ${peer}`
+      : phase === 'ringing' ? `Calling ${peer}…`
+        : phase === 'incoming' ? `Incoming call · ${peer}`
+          : phase === 'connecting' ? `Connecting · ${peer}`
+            : null;
+    if (label) document.title = `${label} — AZOLVE CHAT`;
+    return () => {
+      if (baseTitleRef.current != null) document.title = baseTitleRef.current;
+    };
+  }, [phase, seconds, call.peer?.displayName]);
 
   /* ---- live translation ---- */
   const [liveOn, setLiveOn] = useState(true);
@@ -472,7 +492,7 @@ function CallStageInner({ call, onClose, onRedial }) {
       }
     };
 
-    const onCaption = ({ text, lang, source, srcLang }) => {
+    const onCaption = ({ text, lang, source, srcLang, translated, unavailable }) => {
       const line = String(source || text || '').trim();
       if (line) {
         const norm = line.toLowerCase().replace(/\s+/g, ' ');
@@ -488,12 +508,23 @@ function CallStageInner({ call, onClose, onRedial }) {
          or read aloud — that was the whole "it stays on after I switch it
          off" complaint. */
       if (!liveOnRef.current) return;
-      addCaption({ text, lang, source, srcLang, mine: false });
+      /* The server now tells us whether the line it sent is a real translation
+         or a passthrough of the transcript. Trust that flag instead of assuming
+         every incoming line was translated. */
+      addCaption({
+        text, lang, source, srcLang, mine: false,
+        translated: translated !== false,
+        unavailable: !!unavailable,
+      });
     };
     /* our own speech comes back translated so both sides show the same line */
-    const onCaptionAck = ({ text, lang, source, srcLang }) => {
+    const onCaptionAck = ({ text, lang, source, srcLang, translated, unavailable }) => {
       if (!liveOnRef.current) return;
-      addCaption({ text, lang, source, srcLang, mine: true });
+      addCaption({
+        text, lang, source, srcLang, mine: true,
+        translated: translated !== false,
+        unavailable: !!unavailable,
+      });
     };
 
     s.on('call:accepted', onAccepted);
@@ -1229,11 +1260,41 @@ function CallStageInner({ call, onClose, onRedial }) {
   /* While live captions are still warming up the badge stays an icon. Only a
      real state — listening, or a failure worth reading — earns a line of text,
      so the call status is the only thing competing for that strip. */
-  const showLiveText = liveOn && ['listening', 'error', 'unsupported'].includes(liveStatus.state);
+  const showLiveText = liveOn && ['listening', 'throttled', 'error', 'unsupported'].includes(liveStatus.state);
+  /* Which engine is actually carrying the captions. The badge used to say
+     "Live" no matter what, so a call where nothing was being transcribed looked
+     identical to one where everything was. */
+  const liveEngineLabel = liveStatus.engine === 'device' ? 'on-device'
+    : liveStatus.engine === 'server' ? 'server'
+    : liveStatus.engine ? String(liveStatus.engine).split(':')[0] : '';
 
   return (
     <div className={`ux-call ${minimized ? 'is-min' : ''}`}>
       <audio ref={remoteAudioRef} autoPlay playsInline className="cv-remote-audio" />
+
+      {/* Minimised indicator. The minimise button used to hide the whole stage
+          with nothing left behind, so there was no way to tell a call was still
+          running — the report "no notification or indicator is displayed to
+          show that the call is active". This bar is the in-app half of that
+          fix; the Android foreground-service notification is the other half. */}
+      {minimized && (
+        <button
+          type="button"
+          className="ux-call-min"
+          onClick={() => setMinimized(false)}
+          aria-label="Return to call"
+        >
+          <Avatar user={call.peer} size={30} />
+          <span className="ux-call-min-txt">
+            <b>{call.peer?.displayName || 'Unknown'}</b>
+            <em>{phase === 'active' ? fmtDur(seconds) : statusText}</em>
+          </span>
+          <span className="ux-call-min-live" aria-hidden>
+            <i className={phase === 'active' ? 'on' : ''} />
+          </span>
+          <span className="ux-call-min-go">Return</span>
+        </button>
+      )}
 
       <div className="ux-call-media">
         {showRemoteVideo ? (
@@ -1313,10 +1374,12 @@ function CallStageInner({ call, onClose, onRedial }) {
         {showLiveText && (
           <span>
             {liveStatus.state === 'listening'
-              ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}`
-              : liveStatus.state === 'error'
-                ? (liveStatus.error === 'quota' ? 'Live busy · retrying' : 'Live unavailable')
-                : liveStatus.state === 'unsupported' ? 'Live unsupported' : 'Live starting…'}
+              ? `Live · ${langOf(user.language).code?.toUpperCase()} → ${peerLang.code?.toUpperCase()}${liveEngineLabel ? ` · ${liveEngineLabel}` : ''}`
+              : liveStatus.state === 'throttled'
+                ? `Live · pacing ${Math.max(1, Math.round((liveStatus.retryAfterMs || 0) / 1000))}s`
+                : liveStatus.state === 'error'
+                  ? (liveStatus.error === 'quota' ? 'Live busy · retrying' : 'Live unavailable')
+                  : liveStatus.state === 'unsupported' ? 'Live unsupported' : 'Live starting…'}
           </span>
         )}
       </button>

@@ -9,6 +9,7 @@ import Hear, { SpeakingBars } from '../components/Hear.jsx';
 import { useSpeech, speechSupported, resolveVoice, nativeTtsAvailable, webSpeechSupported } from '../lib/speech.js';
 import { useCall } from '../components/CallHost.jsx';
 import { openExternal, downloadFile, mapsUrl } from '../lib/native.js';
+import { busyOf, usePresenceRevision } from '../lib/presence.js';
 
 /* ============================== list ===================================== */
 export default function Chats() {
@@ -37,6 +38,9 @@ export default function Chats() {
 
 function ChatList({ activeId }) {
   const { user, notify } = useApp();
+  /* The "Busy" chip on a row has to appear the moment that person takes a call,
+     so the list subscribes to the presence store too. */
+  usePresenceRevision();
   const [convs, setConvs] = useState(null);
   const [q, setQ] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -84,6 +88,9 @@ function ChatList({ activeId }) {
             {c.title}
             {c.locked && <Icon name="lock" size={11} />}
             {c.muted && <Icon name="mute" size={11} style={{ opacity: .4 }} />}
+            {c.type === 'dm' && busyOf(c.other).busy && (
+              <span className="ux-busy" title="On a call">Busy</span>
+            )}
           </span>
           <span className={`ux-time ${c.unread > 0 ? 'hot' : ''}`}>{timeAgo(c.lastMessageAt)}</span>
         </div>
@@ -381,6 +388,9 @@ const QUICK_EMOJI = ['❤️', '😂', '👍', '🔥', '🙏', '😮'];
 
 function ChatView({ id }) {
   const { user, notify } = useApp();
+  /* Re-render when this person's presence changes, so "Busy · on a call" in the
+     header appears and disappears live instead of only on navigation. */
+  usePresenceRevision();
   const { placeCall } = useCall();
   const [conv, setConv] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -648,8 +658,14 @@ function ChatView({ id }) {
     }
     placeCall({ ...target, conversationId: id }, kind);
   };
+  /* Busy beats online: somebody on a call is reachable by message but not by
+     another call, and saying so here is what stops the user ringing a person
+     who cannot pick up. */
+  const otherBusy = busyOf(conv?.other);
   const subtitle = conv?.type === 'dm'
-    ? (conv.other?.online ? 'Online now' : conv.other?.lastSeen ? `Last seen ${timeAgo(conv.other.lastSeen)}` : 'Offline')
+    ? (otherBusy.busy
+      ? `Busy · on ${otherBusy.busyType === 'video' ? 'a video call' : 'a call'}`
+      : (conv.other?.online ? 'Online now' : conv.other?.lastSeen ? `Last seen ${timeAgo(conv.other.lastSeen)}` : 'Offline'))
     : `${conv?.participants.length || 0} members`;
 
   return (
@@ -664,8 +680,8 @@ function ChatView({ id }) {
           <Avatar user={{ displayName: title, avatar: conv?.avatar }} size={40} showStatus online={conv?.other?.online} />
           <span className="ux-cv-who">
             <b>{title}</b>
-            <span className={conv?.other?.online ? '' : 'off'}>
-              {typing.length > 0 ? 'typing…' : (conv?.other?.online ? 'online' : subtitle)}
+            <span className={otherBusy.busy ? 'busy' : (conv?.other?.online ? '' : 'off')}>
+              {typing.length > 0 ? 'typing…' : (otherBusy.busy ? subtitle : (conv?.other?.online ? 'online' : subtitle))}
             </span>
           </span>
           <Icon name="chevron" size={14} />

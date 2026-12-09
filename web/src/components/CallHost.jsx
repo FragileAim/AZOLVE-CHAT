@@ -3,6 +3,7 @@ import { useApp } from '../App.jsx';
 import { API } from '../lib/api.js';
 import { getSocket } from '../lib/socket.js';
 import { unlockAudio } from '../lib/callkit.js';
+import { busyOf } from '../lib/presence.js';
 import CallStage from './CallStage.jsx';
 
 /* ---------------------------------------------------------------------------
@@ -39,6 +40,16 @@ export default function CallHost({ children }) {
     if (!peer?.id) return null;
     if (activeRef.current) {
       notify?.('You are already on a call.', 'err');
+      return null;
+    }
+    /* Busy pre-check. The server refuses the invite anyway, but ringing a phone
+       that cannot answer and only then saying "busy" is a worse experience than
+       saying it up front. The value comes from the presence store, which the
+       server keeps current, so this is not a guess. */
+    const b = busyOf(peer);
+    if (b.busy) {
+      const who = peer.displayName || peer.name || 'This person';
+      notify?.(`${who} is on another call right now.`, 'err');
       return null;
     }
     try {

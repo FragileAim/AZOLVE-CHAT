@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { requireAuth } from '../auth.js';
 import { err } from '../util.js';
-import { listenAndTranslate, translateTranscript, speechEngine, hasSpeechProvider } from '../services/speech.js';
+import { listenAndTranslate, translateTranscript, speechEngine, hasSpeechProvider, speechCapabilities } from '../services/speech.js';
 import { providerStatus } from '../services/translate.js';
 
 const r = Router();
@@ -16,6 +16,10 @@ r.get('/live/status', requireAuth, (req, res) => {
     speechEngine: speechEngine(),
     canTranscribe: hasSpeechProvider(),
     translationProviders: providerStatus(),
+    /* `minGapMs` is what the client paces itself against. Without it the client
+       had no way to know that the deployment could only afford three requests a
+       minute, so it asked for twenty and got a wall of 429s. */
+    ...speechCapabilities(),
   });
 });
 
@@ -29,6 +33,8 @@ r.post('/live/listen', requireAuth, upload.single('audio'), async (req, res) => 
     targetLang,
     sourceHint,
   });
+  /* A throttled slice is not a failure: 200 with `retryAfterMs` lets the client
+     slow down instead of tearing the engine down and giving up on captions. */
   if (!out.ok) return res.status(200).json(out);
   res.json(out);
 });

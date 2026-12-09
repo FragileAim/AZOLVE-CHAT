@@ -182,6 +182,17 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
   let inFlight = 0;
   let sliceTimer = null;
 
+  /* How much audio one request carries, and the earliest time the next request
+     may leave. Both adapt: a deployment with only the Gemini free tier can
+     afford three requests a minute, so three-second slices meant the second
+     sentence of the call was already rejected and the caption bar never
+     recovered. Widening the slice to the provider's real budget turns "nothing
+     ever arrives" into "a caption every twenty seconds". */
+  let sliceMs = 3000;
+  let nextSendAt = 0;
+  const SLICE_MIN = 3000;
+  const SLICE_MAX = 12000;
+
   const mime = (() => {
     const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
     for (const m of candidates) {
@@ -192,6 +203,10 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
 
   const send = async (blob) => {
     if (inFlight > 2) return; // never let a slow provider build a backlog
+    /* The server told us when it can afford another request. Sending early just
+       burns a 429 and makes the provider's backoff longer, so the slice is
+       dropped instead — the next one already covers the audio. */
+    if (Date.now() < nextSendAt) return;
     inFlight++;
     try {
       /* Decoding is the fragile step on mobile WebViews. If it fails we still
@@ -213,6 +228,9 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
       fd.append('sourceLang', lang);
       const out = await api('/calls/live/listen', { method: 'POST', body: fd });
       if (out?.ok && (out.source || out.translated)) {
+        /* A success resets the budget: the next slice may leave as soon as this
+           one is done, so captions stay as live as the provider allows. */
+        nextSendAt = Date.now() + sliceMs;
         onSegment?.({
           source: out.source || '',
           translated: out.translated || out.source || '',
@@ -220,8 +238,19 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
           final: true,
           engine: out.engine,
         });
-      } else if (out && !out.ok && out.reason && out.reason !== 'empty-audio' && out.reason !== 'no-speech') {
-        onStatus?.({ state: 'error', engine: 'server', error: out.reason, detail: out.detail });
+      } else if (out && !out.ok) {
+        const wait = Number(out.retryAfterMs) || 0;
+        if (out.reason === 'throttled' || out.reason === 'quota') {
+          /* Not a failure — a scheduling answer. Slow down to the provider's
+             real budget and keep the call's captions alive. */
+          if (wait > 0) {
+            nextSendAt = Date.now() + wait;
+            sliceMs = Math.max(SLICE_MIN, Math.min(SLICE_MAX, Math.round(wait * 0.6)));
+          }
+          onStatus?.({ state: 'throttled', engine: 'server', retryAfterMs: wait || sliceMs, error: out.reason });
+        } else if (out.reason && out.reason !== 'empty-audio' && out.reason !== 'no-speech') {
+          onStatus?.({ state: 'error', engine: 'server', error: out.reason, detail: out.detail });
+        }
       }
     } catch (e) {
       onStatus?.({ state: 'error', engine: 'server', error: String(e?.message || e) });
@@ -294,11 +323,12 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus }) {
       startSlice();
     };
     onStatus?.({ state: 'listening', engine: 'server' });
-    /* 3s slices: short enough that the translation lands while the person is
-       still talking, long enough for a whole sentence to be recognised. */
+    /* Slice length follows the provider's budget: 3 s where a fast Whisper
+       endpoint is configured, up to 12 s when the deployment can only afford a
+       handful of requests a minute. */
     sliceTimer = setTimeout(() => {
       try { if (recorder?.state === 'recording') recorder.stop(); } catch { /* already stopped */ }
-    }, 3000);
+    }, sliceMs);
   };
 
   startSlice();

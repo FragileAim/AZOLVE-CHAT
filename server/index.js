@@ -17,6 +17,7 @@ import pushRoutes from './routes/push.js';
 import callRoutes from './routes/calls.js';
 import { seedIfEmpty } from './seed.js';
 import * as translateService from './services/translate.js';
+import { speechEngine, hasSpeechProvider } from './services/speech.js';
 import { db } from './db.js';
 import { startSnapshotLoop, saveSnapshot, snapshotEnabled, bindDb, status as persistStatus } from './services/persist.js';
 
@@ -54,7 +55,19 @@ const PKG_VERSION = (() => {
   } catch { /* fall through */ }
   return 'unknown';
 })();
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'azolve-chat', version: PKG_VERSION, time: Date.now() }));
+app.get('/api/health', (req, res) => res.json({
+  ok: true,
+  service: 'azolve-chat',
+  version: PKG_VERSION,
+  time: Date.now(),
+  /* Live translation is the one feature whose health depends entirely on which
+     provider keys happen to be set on this deployment. Reporting it here means
+     "captions do not work" can be diagnosed from outside without a session,
+     instead of being guessed at from a screenshot. */
+  speech: speechEngine(),
+  canTranscribe: hasSpeechProvider(),
+  translation: translateService.providerStatus(),
+}));
 
 /* Lets us confirm from outside that backups are actually landing, instead of
    hoping a log line was seen. Must be declared before the /api catch-all. */

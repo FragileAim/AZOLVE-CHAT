@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
-        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.31");
+        s.setUserAgentString(s.getUserAgentString() + " AzolveChatApp/1.1.32");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.setSafeBrowsingEnabled(true);
         }
@@ -1338,7 +1338,15 @@ public class MainActivity extends Activity {
                MissingForegroundServiceTypeException (which used to be an
                uncaught RemoteServiceException crash a few seconds into the
                call). */
-            CallForegroundService.start(this, video && cam, peer, mic, video && cam);
+            if (CallForegroundService.running) {
+                /* The service is already up — the page re-reported the same
+                   call, or a reconnect landed. Re-post the row so the peer name
+                   and the media type are current rather than leaving the
+                   nameless "Call in progress" the first pass produced. */
+                CallForegroundService.refresh(this, peer, video && cam);
+            } else {
+                CallForegroundService.start(this, video && cam, peer, mic, video && cam);
+            }
             /* Video calls start on the loudspeaker, voice calls on the
                earpiece — the same defaults a phone dialler uses. The page
                re-asserts the route whenever the button is tapped. */

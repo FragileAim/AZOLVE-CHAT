@@ -5,6 +5,7 @@ import { now, parseJSON, id } from './util.js';
 import { translateMessage } from './services/translate.js';
 import { translateTranscript } from './services/speech.js';
 import { sendToUser, callPayload } from './services/push.js';
+import { setBusy, clearBusy, busyOf, busySummary } from './presence.js';
 
 /* Local copy of the contact check so realtime does not import the route module
    (which imports this one back). One indexed lookup. */
@@ -35,16 +36,44 @@ function setCallState(call, state, extra = {}) {
   call.state = state;
   const payload = {
     callId: call.callId,
-    state,
-    type: call.type,
-    conversationId: call.conversationId,
     callerId: call.callerId,
     calleeId: call.calleeId,
     ...extra,
+    state,
+    type: call.type,
+    conversationId: call.conversationId,
   };
   emitToUser(call.callerId, 'call:state', payload);
   emitToUser(call.calleeId, 'call:state', payload);
   return payload;
+}
+
+/* ---------------------------------------------------------------------------
+   Presence with a busy flag.
+   The old `presence` event carried only online/offline, so a contact who was
+   mid-call looked exactly like an idle one, and the only way to discover the
+   truth was to ring them and wait for the server to say no. Every transition
+   that changes whether somebody is on a call now broadcasts the new state.
+   ------------------------------------------------------------------------- */
+function busyState(userId) {
+  const c = callOf(userId);
+  const b = busyOf(userId);
+  if (!b && !c) return { busy: false, busyType: null, busySince: null };
+  return {
+    busy: true,
+    busyType: b?.type || c?.type || 'audio',
+    busySince: b?.since || c?.startedAt || null,
+  };
+}
+
+function broadcastPresence(userId) {
+  if (!userId || !io) return;
+  io.emit('presence', {
+    userId,
+    online: isOnline(userId),
+    lastSeen: now(),
+    ...busyState(userId),
+  });
 }
 
 export function finishCall(callId, state, extra = {}) {
@@ -68,6 +97,14 @@ export function finishCall(callId, state, extra = {}) {
     : null;
 
   const payload = setCallState(call, state, { ...extra, duration, endedBy, endedReason: reason, endedByName: byName });
+
+  /* The call is over, so neither side is busy any more. This has to happen
+     before the presence broadcast so the flag it reads is already cleared. */
+  clearBusy(call.callerId);
+  clearBusy(call.calleeId);
+  broadcastPresence(call.callerId);
+  broadcastPresence(call.calleeId);
+
   try {
     run('UPDATE calls SET status = ?, ended_at = ?, duration = ?, ended_by = ?, ended_reason = ?, answered_at = ? WHERE id = ?',
       state, now(), duration, endedBy, reason, call.answeredAt || null, callId);
@@ -152,6 +189,14 @@ function registerCall({ callId, callerId, calleeId, type, conversationId }) {
   calls.set(callId, call);
   userCall.set(callerId, callId);
   userCall.set(calleeId, callId);
+
+  /* Both sides are now busy: the caller because they are on a call, the callee
+     because they are being rung. Announcing it immediately is what lets a third
+     person see "Busy" before they even try to ring. */
+  setBusy(callerId, { callId, type, state: 'ringing', since: call.startedAt });
+  setBusy(calleeId, { callId, type, state: 'ringing', since: call.startedAt });
+  broadcastPresence(callerId);
+  broadcastPresence(calleeId);
   call.timer = setTimeout(() => {
     const c = calls.get(callId);
     if (!c || c.state !== 'ringing') return;
@@ -297,7 +342,7 @@ export function initRealtime(httpServer) {
     if (!online.has(uid)) online.set(uid, new Set());
     online.get(uid).add(socket.id);
     run('UPDATE users SET last_seen = ? WHERE id = ?', now(), uid);
-    io.emit('presence', { userId: uid, online: true, lastSeen: now() });
+    io.emit('presence', { userId: uid, online: true, lastSeen: now(), ...busyState(uid) });
 
     for (const c of all('SELECT conversation_id FROM participants WHERE user_id = ?', uid)) socket.join(`conv:${c.conversation_id}`);
 
@@ -340,10 +385,22 @@ export function initRealtime(httpServer) {
         busyWith = null;
       }
       if (busyWith && busyWith.state !== 'ended') {
+        const peerName = get('SELECT display_name FROM users WHERE id = ?', to)?.display_name || null;
+        const state = busyState(to);
         emitToUser(uid, 'call:busy', {
-          callId, to,
-          peer: { id: to, displayName: get('SELECT display_name FROM users WHERE id = ?', to)?.display_name },
+          callId, to, reason: 'busy',
+          busy: true,
+          busyType: state.busyType,
+          busySince: state.busySince,
+          peer: { id: to, displayName: peerName, language: get('SELECT language FROM users WHERE id = ?', to)?.language || 'en' },
         });
+        /* The caller already wrote a `ringing` row via POST /api/calls. Leaving
+           it as ringing makes the Calls screen claim a call that never rang, so
+           it is corrected to busy here — the one place that knows why. */
+        try {
+          run('UPDATE calls SET status = ?, ended_at = ?, duration = 0, ended_reason = ? WHERE id = ?',
+            'busy', now(), 'busy', callId);
+        } catch { /* row may not exist for a native-originated invite */ }
         return;
       }
       const mine = callOf(uid);
@@ -446,7 +503,16 @@ export function initRealtime(httpServer) {
     // Media is live — mark the call active so a late invite reports busy.
     socket.on('call:connected', ({ to, callId }) => {
       const call = calls.get(callId);
-      if (call) { call.state = 'active'; setCallState(call, 'active'); }
+      if (call) {
+        call.state = 'active';
+        setCallState(call, 'active');
+        /* Still busy, but now genuinely talking rather than ringing. The
+           distinction is what lets the UI say "On a call" instead of "Ringing". */
+        setBusy(call.callerId, { callId, type: call.type, state: 'active', since: call.startedAt });
+        setBusy(call.calleeId, { callId, type: call.type, state: 'active', since: call.startedAt });
+        broadcastPresence(call.callerId);
+        broadcastPresence(call.calleeId);
+      }
       emitToUser(to, 'call:connected', { callId, by: uid });
     });
 
@@ -454,8 +520,22 @@ export function initRealtime(httpServer) {
       emitToUser(to, 'call:signal', { callId, from: uid, signal });
     });
 
-    socket.on('call:caption', ({ to, callId, text, lang }) => {
-      emitToUser(to, 'call:caption', { callId, from: uid, text, lang });
+    /* Plain passthrough of a caption the sender already translated.
+       It used to forward only `{text, lang}`, which silently dropped the
+       original sentence, its language and the "was this actually translated"
+       flag — so the receiver could not show the original line, could not tell a
+       real translation from a passthrough, and the echo guard on both sides
+       compared a translation against a transcript and never matched. */
+    socket.on('call:caption', ({ to, callId, text, lang, source, srcLang, translated, unavailable, engine }) => {
+      emitToUser(to, 'call:caption', {
+        callId, from: uid,
+        text, lang,
+        source: source || text,
+        srcLang: srcLang || lang,
+        translated: translated !== false,
+        unavailable: !!unavailable,
+        engine: engine || null,
+      });
     });
 
     /* ---- live call translation ------------------------------------------
@@ -516,7 +596,7 @@ export function initRealtime(httpServer) {
         if (!set.size) {
           online.delete(uid);
           run('UPDATE users SET last_seen = ? WHERE id = ?', now(), uid);
-          io.emit('presence', { userId: uid, online: false, lastSeen: now() });
+          io.emit('presence', { userId: uid, online: false, lastSeen: now(), ...busyState(uid) });
           // A closed tab / lost network must not leave the other side ringing.
           const call = callOf(uid);
           if (call) {

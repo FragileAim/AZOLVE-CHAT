@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { busySummary } from './presence.js';
 
 export const id = (prefix = '') => prefix + crypto.randomBytes(9).toString('base64url');
 export const now = () => Date.now();
@@ -22,6 +23,24 @@ export function publicUser(u, viewerId = null) {
     online: hideLastSeen && viewerId !== u.id ? false : Date.now() - (u.last_seen || 0) < 70000,
     temporaryIdentity: !!u.temporary_identity,
   };
+
+  /* "If the other person is already on another call, their status should
+     display as Busy." Busy is a live fact, not a stored one, so it is read from
+     the call registry at serialisation time. It is deliberately NOT gated by the
+     lastSeen privacy setting: whether someone is on a call is not a location
+     trail, and hiding it would make the caller listen to a ring that nobody is
+     going to answer. You are never told you are busy yourself — your own client
+     already knows, and the call stage is on screen. */
+  if (viewerId !== u.id) {
+    const b = busySummary(u.id);
+    out.busy = !!b;
+    out.busyType = b ? b.type : null;
+    out.busySince = b ? b.since : null;
+  } else {
+    out.busy = false;
+    out.busyType = null;
+    out.busySince = null;
+  }
   if (viewerId === u.id) {
     out.email = u.email; out.phone = u.phone; out.dob = u.dob; out.privacy = privacy;
     out.prefs = parseJSON(u.prefs, {}); out.twofaEnabled = !!u.twofa_enabled;

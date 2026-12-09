@@ -29,6 +29,16 @@ import android.os.SystemClock;
  * the only supported way to keep capture running off-screen. It is started
  * when a call connects and stopped when it ends, so there is no permanent
  * notification and no battery cost when the app is idle.
+ *
+ * <p><b>Why the channel was rebuilt.</b> The notification used to be posted on
+ * an {@code IMPORTANCE_LOW} channel. Android 12+ <em>defers</em> a low-importance
+ * foreground-service notification for ten seconds before it will draw it, and
+ * then files it under "Silent" in the shade where nobody scrolls. That is the
+ * report "when a live call is in progress, no notification or indicator is
+ * displayed". Importance cannot be raised on an existing channel, so the old
+ * channel is deleted and a new one is created at {@code IMPORTANCE_DEFAULT}.
+ * It stays silent (no sound, no vibration, no badge) — a call notification
+ * must never beep at you — but it is now drawn immediately.
  */
 public class CallForegroundService extends Service {
 
@@ -39,11 +49,21 @@ public class CallForegroundService extends Service {
     public static final String EXTRA_MIC = "mic";
     public static final String EXTRA_CAM = "cam";
 
-    private static final String CHANNEL = "azolve_call_ongoing";
+    /** The live channel. Importance is baked in at creation, hence the new id. */
+    private static final String CHANNEL = "azolve_call_live";
+    /** The retired low-importance channel, deleted on first use. */
+    private static final String LEGACY_CHANNEL = "azolve_call_ongoing";
+
     private static final int NOTIFICATION_ID = 0x0C411;
 
     /** True while a call is being kept alive. Read by MainActivity.onPause. */
     public static volatile boolean running;
+
+    /** Last start parameters, so refresh() can re-post without re-asking the UI. */
+    private static volatile String lastPeer = "";
+    private static volatile boolean lastVideo;
+    private static volatile boolean lastMic = true;
+    private static volatile boolean lastCam;
 
     /** When the call connected, so the notification can tick up a live timer. */
     private long startedAt;
@@ -60,17 +80,45 @@ public class CallForegroundService extends Service {
      * MainActivity passes in what is actually granted.
      */
     public static void start(Context ctx, boolean video, String peer, boolean mic, boolean cam) {
+        lastVideo = video;
+        lastMic = mic;
+        lastCam = cam;
+        lastPeer = peer == null ? "" : peer;
         try {
             Intent i = new Intent(ctx, CallForegroundService.class);
             i.setAction(ACTION_START);
             i.putExtra(EXTRA_VIDEO, video);
             i.putExtra(EXTRA_MIC, mic);
             i.putExtra(EXTRA_CAM, cam);
-            i.putExtra(EXTRA_PEER, peer == null ? "" : peer);
+            i.putExtra(EXTRA_PEER, lastPeer);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
             else ctx.startService(i);
         } catch (Throwable t) {
             android.util.Log.w("AzolveCall", "could not start call service: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Re-post the ongoing-call notification with fresh content — used when the
+     * peer name or the media type becomes known after the service started (the
+     * native shell often starts the service before the web layer has resolved
+     * who the call is with, which used to leave a nameless "Call in progress").
+     */
+    public static void refresh(Context ctx, String peer, boolean video) {
+        if (!running) return;
+        if (peer != null && !peer.isEmpty()) lastPeer = peer;
+        lastVideo = video;
+        try {
+            Intent i = new Intent(ctx, CallForegroundService.class);
+            i.setAction(ACTION_START);
+            i.putExtra(EXTRA_VIDEO, lastVideo);
+            i.putExtra(EXTRA_MIC, lastMic);
+            i.putExtra(EXTRA_CAM, lastCam);
+            i.putExtra(EXTRA_PEER, lastPeer);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i);
+            else ctx.startService(i);
+        } catch (Throwable t) {
+            android.util.Log.w("AzolveCall", "could not refresh call service: " + t.getMessage());
         }
     }
 
@@ -94,10 +142,10 @@ public class CallForegroundService extends Service {
             return START_NOT_STICKY;
         }
 
-        boolean video = intent != null && intent.getBooleanExtra(EXTRA_VIDEO, false);
-        boolean mic = intent == null || intent.getBooleanExtra(EXTRA_MIC, true);
+        boolean video = intent != null && intent.getBooleanExtra(EXTRA_VIDEO, lastVideo);
+        boolean mic = intent == null || intent.getBooleanExtra(EXTRA_MIC, lastMic);
         boolean cam = intent != null && intent.getBooleanExtra(EXTRA_CAM, video);
-        String peer = intent == null ? "" : intent.getStringExtra(EXTRA_PEER);
+        String peer = intent == null ? lastPeer : intent.getStringExtra(EXTRA_PEER);
         running = true;
 
         ensureChannel();
@@ -155,12 +203,23 @@ public class CallForegroundService extends Service {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
+
+        /* Importance is immutable once a channel exists, so the old silent
+           channel cannot be promoted in place. Delete it and use a new id. */
+        try {
+            NotificationChannel old = nm.getNotificationChannel(LEGACY_CHANNEL);
+            if (old != null) nm.deleteNotificationChannel(LEGACY_CHANNEL);
+        } catch (Throwable ignored) { }
+
         NotificationChannel ch = new NotificationChannel(
-                CHANNEL, "Ongoing call", NotificationManager.IMPORTANCE_LOW);
+                CHANNEL, "Ongoing call", NotificationManager.IMPORTANCE_DEFAULT);
         ch.setDescription("Shown while a call is in progress so audio keeps working");
         ch.setShowBadge(false);
+        /* DEFAULT so Android draws it at once instead of deferring it for ten
+           seconds, but silent so a call never beeps or buzzes. */
         ch.setSound(null, null);
         ch.enableVibration(false);
+        ch.enableLights(false);
         ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(ch);
     }
@@ -194,6 +253,21 @@ public class CallForegroundService extends Service {
                 .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setSubText(video ? "Video call \u00b7 ongoing" : "Voice call \u00b7 ongoing");
+
+        /* Pre-O there are no channels, so the priority has to be set on the
+           notification itself or it is treated as PRIORITY_DEFAULT and can be
+           held back. */
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            b.setPriority(Notification.PRIORITY_LOW);
+        }
+
+        /* Android 12+ may still hold a foreground-service notification back for
+           ten seconds even at DEFAULT importance. This flag opts out of that
+           deferral entirely, which is what makes the row appear the instant the
+           call connects. */
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
 
         Bitmap mark = AzolveMessagingService.largeIcon(this);
         if (mark != null) b.setLargeIcon(mark);

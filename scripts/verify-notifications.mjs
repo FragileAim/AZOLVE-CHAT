@@ -17,7 +17,10 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dirname, '..');
-const apk = process.argv[2] || path.join(root, 'outputs', 'AZOLVE-CHAT-1.1.31.apk');
+/* The version is read from package.json rather than hard-coded, so a release
+   bump does not make this suite fail for the wrong reason. */
+const VERSION = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+const apk = process.argv[2] || path.join(root, 'outputs', `AZOLVE-CHAT-${VERSION}.apk`);
 
 let pass = 0;
 const fails = [];
@@ -106,7 +109,7 @@ if (fs.existsSync(apk)) {
     ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'].every((d) => listing.includes(`mipmap-${d}-v4/ic_notification_large.png`)));
   const aapt = '/workspace/android-sdk/build-tools/34.0.0/aapt2';
   const badging = execFileSync(aapt, ['dump', 'badging', apk], { encoding: 'utf8' });
-  ok('APK is 1.1.31', /versionName='1\.1\.31'/.test(badging), badging.match(/versionName='[^']+'/)?.[0]);
+  ok(`APK is ${VERSION}`, badging.includes(`versionName='${VERSION}'`), badging.match(/versionName='[^']+'/)?.[0]);
 } else {
   console.log(`  skip APK checks — ${apk} not found`);
 }

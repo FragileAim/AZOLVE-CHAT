@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
 import { initials, gradientFor } from '../lib/utils';
+import { usePresenceRevision, busyOf, onlineOf } from '../lib/presence.js';
 
 /* ------------------------------- icons ------------------------------------ */
 const P = {
@@ -120,9 +121,20 @@ export function Logo({ size = 40, withWord = false, tagline = false }) {
 }
 
 /* ------------------------------ avatar ------------------------------------ */
-export function Avatar({ user, size = 44, showStatus = false, online = false, ring = false, onClick }) {
+/* The dot under an avatar used to have two states: online (green) and nothing.
+   A person who is mid-call now shows amber instead, which is the "busy status"
+   the app was missing. The live value comes from the presence store, so it
+   flips the instant their call starts or ends without a page reload; the
+   `busy` prop is an explicit override for callers that already know. */
+export function Avatar({ user, size = 44, showStatus = false, online = false, busy = undefined, ring = false, onClick }) {
   const name = user?.displayName || user?.name || '?';
   const url = user?.avatar;
+  /* Subscribe so this avatar re-renders when that person's status changes. */
+  usePresenceRevision();
+  const live = busyOf(user);
+  const isBusyNow = busy === undefined ? live.busy : !!busy;
+  const isOnlineNow = online || onlineOf(user);
+  const dot = isBusyNow ? 'busy' : (isOnlineNow ? 'on' : '');
   return (
     <div className="avatar" onClick={onClick} style={{
       width: size, height: size, fontSize: Math.max(10, size * 0.36), cursor: onClick ? 'pointer' : undefined,
@@ -131,7 +143,13 @@ export function Avatar({ user, size = 44, showStatus = false, online = false, ri
       {url ? <img src={url} alt={name} loading="lazy" /> : (
         <div className="fallback" style={{ background: gradientFor(name) }}>{initials(name)}</div>
       )}
-      {showStatus && online && <span className="status-dot" />}
+      {showStatus && dot && (
+        <span
+          className={`status-dot ${dot}`}
+          title={isBusyNow ? 'Busy — on a call' : 'Online'}
+          aria-label={isBusyNow ? 'Busy, on a call' : 'Online'}
+        />
+      )}
     </div>
   );
 }

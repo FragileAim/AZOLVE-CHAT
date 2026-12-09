@@ -264,3 +264,96 @@ Calls and messages were the same shape, the Accept/Decline actions borrowed
 - [x] Version assertions in the older suites now derive the version from
       package.json instead of hardcoding it.
 - [x] Build, verify, commit, push, deploy, deliver.
+
+# Release 1.1.32 — Live translation, call indicator, busy status
+
+## Findings (read-only pass before any code)
+1. **Live translation.** The supervisor in `web/src/lib/livecaption.js` is
+   sound, but the server side is not. `/api/calls/live/listen` tries Groq, then
+   OpenAI, then Gemini. `GROQ_API_KEY` is `sync: false` in render.yaml, so
+   unless it was typed into the Render dashboard the deployment has **only**
+   Gemini — whose free tier allows 3 requests/minute. The client sends a 3 s
+   slice every 3 s, i.e. 20 requests/minute, so the second slice already gets
+   429 and the feature dies with `quota`. Nothing paces the client, nothing
+   honours `Retry-After`, and `speechEngine()` is invisible from outside.
+   Also `socket.on('call:caption')` in `server/realtime.js` forwards only
+   `{text, lang}` and throws away `source`, `srcLang`, `translated` and
+   `unavailable`, so the receiving side cannot tell a translation from a
+   passthrough and the echo guard compares the wrong strings.
+2. **Call indicator.** `CallForegroundService` builds a good notification but
+   posts it on a `IMPORTANCE_LOW` channel, which Android 12+ **defers for ten
+   seconds** and then files under "Silent" — so there is nothing in the shade
+   when the call starts. There is no `setForegroundServiceBehavior`, no
+   pre-O priority, and the channel importance cannot be raised in place.
+   In-app there is a "Minimise call" button, but `minimized` only adds
+   `is-min`, and the only `.is-min` rules in the CSS target the retired
+   `.cv-root` class — so the button does nothing and there is no in-app
+   indicator at all.
+3. **Busy status.** The server already refuses a second invite and emits
+   `call:busy`, and `CallStage` already renders "X is on another call". What is
+   missing is that busy is never *published*: `publicUser()` has no busy field,
+   `presence` carries no busy flag, and no screen shows a contact as busy. So
+   the status the user asked for does not exist anywhere in the UI.
+
+## Tasks — live translation
+- [x] `server/services/speech.js`: per-provider pacing + backoff, `retryAfterMs`
+      in every throttled response, `speechCapabilities()`.
+- [x] `server/routes/calls.js`: `/live/status` reports pacing; `/live/listen`
+      passes `retryAfterMs` through.
+- [x] `server/index.js`: `/api/health` reports the speech engine and whether a
+      provider is configured, so this is verifiable from outside.
+- [x] `web/src/lib/livecaption.js`: adaptive slice length, honour
+      `retryAfterMs`, never permanently give up, report `throttled`.
+- [x] `server/realtime.js`: `call:caption` forwards the full payload.
+- [x] `web/src/components/CallStage.jsx`: engine name in the badge, honest
+      "translated" flag, throttled reason text.
+
+## Tasks — call indicator
+- [x] `CallForegroundService.java`: new `azolve_call_live` channel at
+      IMPORTANCE_DEFAULT (silent), delete the legacy channel,
+      `FOREGROUND_SERVICE_IMMEDIATE`, pre-O priority, `refresh()`.
+- [x] `web/src/components/CallStage.jsx`: live `document.title` timer.
+- [x] `web/src/styles-ux.css`: real `.ux-call.is-min` floating-card styles.
+- [x] `web/src/components/CallHost.jsx`: floating "in call" pill while minimised.
+
+## Tasks — busy status
+- [x] `server/presence.js`: busy registry shared by realtime and util.
+- [x] `server/util.js`: `publicUser` carries `busy` / `busyType`.
+- [x] `server/realtime.js`: set/clear busy, publish on `presence`, richer
+      `call:busy`, mark the caller's call row `busy`.
+- [x] `web/src/lib/presence.js`: live presence + busy store.
+- [x] `UI.jsx` Avatar: amber busy dot.
+- [x] `Chats.jsx`: "Busy · on a call" in the header and list.
+- [x] `CallHost.jsx`: pre-check busy before ringing.
+
+## Release
+- [x] Version bumps (package.json, gradle 42/1.1.32, pbxproj, UA).
+- [x] `scripts/verify-live-busy.mjs`.
+- [x] Build web + APK + iOS zip, regression suites.
+- [x] Commit, push, Render, dlpage, deploy, deliver.
+
+## Release 1.1.32 — verification log
+
+- `node scripts/verify-live-busy.mjs` — ALL CHECKS PASSED (41 checks: speech
+  engine reporting, pacing gap, provider list, busy published on presence,
+  busy visible on another user's profile, never visible to yourself, second
+  caller told "busy" with media type and name, full caption payload relayed,
+  passthrough marked unavailable, busy cleared on hangup, notification channel
+  at IMPORTANCE_DEFAULT with the legacy channel deleted,
+  FOREGROUND_SERVICE_IMMEDIATE, chronometer, refresh(), minimised card and its
+  CSS, tab-title timer, engine label, pacing state, client presence store,
+  amber busy dot, "Busy · on a call" in the chat header, Busy chip in the list,
+  busy pre-check before ringing, and both new behaviours present in the built
+  bundle).
+- `node scripts/verify-call-fixes.mjs` — ALL CHECKS PASSED (8).
+- `node scripts/verify-call-controls.mjs` — ALL CHECKS PASSED (35/35).
+- `node scripts/verify-native-fixes.mjs` — ALL CHECKS PASSED (APK 42/1.1.32).
+- `node scripts/verify-notifications.mjs` — PASSED, 62 checks.
+- `node scripts/verify-screen-share.mjs` — PASSED, 62 checks.
+- `/api/health` on the local build reports
+  `speech: gemini:gemini-3.5-transcribe`, `canTranscribe: true` and the
+  translation provider list.
+- APK: `outputs/AZOLVE-CHAT-1.1.32.apk`, 3,422,318 bytes, versionCode 42,
+  versionName 1.1.32, minSdk 24, targetSdk 34.
+- iOS: `outputs/AZOLVE-CHAT-iOS-1.1.32.zip`, 722,116 bytes, MARKETING_VERSION
+  1.1.32 in both configurations, bundle contains the new call card.

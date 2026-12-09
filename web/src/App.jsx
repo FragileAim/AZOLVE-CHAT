@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { API, clearSession, getToken, setSession, warmUp } from './lib/api.js';
-import { connectSocket, disconnectSocket } from './lib/socket.js';
+import { connectSocket, disconnectSocket, getSocket } from './lib/socket.js';
+import { installPresence, resetPresence } from './lib/presence.js';
 import { makeT } from './lib/i18n.js';
 import Auth from './pages/Auth.jsx';
 import Onboarding from './pages/Onboarding.jsx';
@@ -150,6 +151,18 @@ export default function App() {
     if (user) connectSocket();
     else disconnectSocket();
     return () => {};
+  }, [user?.id]);
+
+  /* Live presence, including "busy — on a call". The socket is created above;
+     this subscribes the shared store to it so every Avatar and status line in
+     the app updates the moment somebody's call starts or ends. Cleared on sign
+     out so one account never inherits another's statuses. */
+  useEffect(() => {
+    if (!user?.id) { resetPresence(); return undefined; }
+    const s = getSocket();
+    if (!s) return undefined;
+    const off = installPresence(s);
+    return () => { off(); };
   }, [user?.id]);
 
   /* Push registration. Runs once per signed-in user. It deliberately does not

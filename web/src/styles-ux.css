@@ -249,6 +249,14 @@ html[data-theme='dark'] .ux-row:active { background: rgba(255, 255, 255, .04); }
   display: flex; align-items: center; gap: 5px;
 }
 .ux-time { font-size: 12px; font-weight: 600; color: var(--text-3); flex: none; }
+/* Busy chip in the conversation list. Small, amber, and it never wraps the
+   name — a person on a call is still a person you can message. */
+.ux-busy {
+  flex: none; font-size: 9.5px; font-weight: 800; letter-spacing: .04em;
+  text-transform: uppercase; color: #7a4a00; background: #ffdca8;
+  padding: 1px 6px; border-radius: 6px; line-height: 1.5;
+}
+[data-theme="dark"] .ux-busy, .dark .ux-busy { color: #ffd79a; background: rgba(245,165,36,.20); }
 .ux-time.hot { color: var(--ux-blue); }
 .ux-prev {
   display: flex; align-items: center; gap: 5px;
@@ -318,6 +326,9 @@ html[data-theme='dark'] .ux-badge.grey { background: rgba(255, 255, 255, .14); }
 }
 .ux-cv-who span { font-size: 12px; font-weight: 700; color: var(--ux-success); }
 .ux-cv-who span.off { color: var(--text-3); font-weight: 600; }
+/* Busy — on another call. Amber so it is not mistaken for "online" (green) or
+   for "offline" (grey). */
+.ux-cv-who span.busy { color: #e08a00; font-weight: 700; }
 .ux-langchip {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 4px 10px; border-radius: 999px;
@@ -1871,6 +1882,43 @@ html[data-theme='dark'] .ux-post-follow { background: var(--ux-blue); }
 .ux-call-btn.on { background: #fff; color: var(--ux-ink); }
 .ux-call-btn.end { background: #ff3b4e; box-shadow: 0 8px 18px -4px rgba(255,59,78,.70); }
 .ux-call-btn:disabled { opacity: .4; }
+
+/* ---- minimised call -------------------------------------------------------
+   "Minimise call" used to add .is-min and nothing else, and the only .is-min
+   rules in the stylesheet targeted the retired .cv-root class. So the button
+   appeared to do nothing at all: the full-screen stage stayed put. Now the
+   stage collapses to a floating card that sits over the app and reports the
+   call — who, how long, and that it is live. */
+.ux-call.is-min { inset: auto; left: 0; right: 0; top: 0; height: 0; background: transparent; overflow: visible; pointer-events: none; }
+.ux-call.is-min > *:not(.ux-call-min) { display: none !important; }
+.ux-call-min {
+  position: fixed; pointer-events: auto;
+  top: calc(10px + env(safe-area-inset-top, 0px)); left: 12px; right: 12px;
+  height: 58px; display: flex; align-items: center; gap: 10px;
+  padding: 0 10px 0 12px; border: 0; border-radius: 999px;
+  background: linear-gradient(135deg, #17203a 0%, #0d1220 100%);
+  color: #fff; font: inherit; text-align: left; cursor: pointer;
+  box-shadow: 0 10px 30px -8px rgba(0,0,0,.65), 0 0 0 1px rgba(255,255,255,.09);
+  animation: uxCallMinIn .22s ease-out both;
+}
+.ux-call-min:active { transform: scale(.985); }
+.ux-call-min-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ux-call-min-txt b { font-size: 14px; font-weight: 800; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ux-call-min-txt em { font-style: normal; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.62); font-variant-numeric: tabular-nums; }
+.ux-call-min-live { flex: none; display: flex; align-items: center; }
+.ux-call-min-live i { width: 8px; height: 8px; border-radius: 999px; background: rgba(255,255,255,.28); }
+.ux-call-min-live i.on { background: #2ee08a; box-shadow: 0 0 0 0 rgba(46,224,138,.65); animation: uxCallPulse 1.8s ease-out infinite; }
+.ux-call-min-go { flex: none; height: 34px; padding: 0 14px; border-radius: 999px; background: #fff; color: #0d1220; font-size: 12px; font-weight: 800; display: flex; align-items: center; }
+@keyframes uxCallMinIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@keyframes uxCallPulse {
+  0% { box-shadow: 0 0 0 0 rgba(46,224,138,.60); }
+  70% { box-shadow: 0 0 0 7px rgba(46,224,138,0); }
+  100% { box-shadow: 0 0 0 0 rgba(46,224,138,0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ux-call-min { animation: none; }
+  .ux-call-min-live i.on { animation: none; }
+}
 .ux-call-note { position: absolute; bottom: calc(128px + env(safe-area-inset-bottom, 0px)); left: 20px; right: 20px; z-index: 10; text-align: center; font-size: 11.5px; font-weight: 600; color: rgba(255,255,255,.55); }
 .ux-call-warn { position: absolute; bottom: calc(132px + env(safe-area-inset-bottom, 0px)); left: 16px; right: 16px; z-index: 10; display: flex; gap: 8px; padding: 10px 14px; border-radius: 14px; background: rgba(245,165,36,.16); border: 1px solid rgba(245,165,36,.30); font-size: 11.5px; line-height: 1.4; color: #ffd79a; }
 .ux-call-warn svg { flex: none; margin-top: 1px; }
