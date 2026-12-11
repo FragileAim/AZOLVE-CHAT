@@ -1,42 +1,42 @@
 # v1.1.27 — 24-issue fix pass
 
 ## Calls
-- [ ] 1. Ringtone/vibration never started (call startRinging in applyIntent)
-- [ ] 2. App open -> in-app screen AND system notification 1.5s later (native claims too late)
-- [ ] 3. Accept from notification leaves notification stuck
-- [ ] 4. Notification + full-screen screen persist after hangup / answered elsewhere
-- [ ] 5. Missed-call push drawn as ordinary message notification
-- [ ] 6. Decline without token only local; caller keeps ringing
-- [ ] 7. Accept reloads whole app; slow/failing server = raw error page
-- [ ] 8. Video call: mic already granted, camera granted at prompt -> no access
-- [ ] 9. Android 14: mic denied at call start can kill app
-- [ ] 10. Language/font-size change during call restarts screen, drops call
+- [x] 1. Ringtone/vibration never started (call startRinging in applyIntent)
+- [x] 2. App open -> in-app screen AND system notification 1.5s later (native claims too late)
+- [x] 3. Accept from notification leaves notification stuck
+- [x] 4. Notification + full-screen screen persist after hangup / answered elsewhere
+- [x] 5. Missed-call push drawn as ordinary message notification
+- [x] 6. Decline without token only local; caller keeps ringing
+- [x] 7. Accept reloads whole app; slow/failing server = raw error page
+- [x] 8. Video call: mic already granted, camera granted at prompt -> no access
+- [x] 9. Android 14: mic denied at call start can kill app
+- [x] 10. Language/font-size change during call restarts screen, drops call
 
 ## Permissions
-- [ ] 11. Notification + camera/mic requested together; Android shows one
-- [ ] 12. Call permission request while another prompt open never resolves
+- [x] 11. Notification + camera/mic requested together; Android shows one
+- [x] 12. Call permission request while another prompt open never resolves
 
 ## Notifications
-- [ ] 13. Tapping message notification opens home, not the conversation
-- [ ] 14. Message notifications not grouped
-- [ ] 15. FCM token rotated while app closed -> never sent to server
-- [ ] 16. Generic Android icon instead of app icon
+- [x] 13. Tapping message notification opens home, not the conversation
+- [x] 14. Message notifications not grouped
+- [x] 15. FCM token rotated while app closed -> never sent to server
+- [x] 16. Generic Android icon instead of app icon
 
 ## Links, files, media
-- [ ] 17. Attachments cannot be downloaded
-- [ ] 18. Location/attachment/web links open inside app replacing chat
-- [ ] 19. target=_blank opens in same screen
-- [ ] 20. File picker has no camera capture option
-- [ ] 21. Full-screen video playback doesn't work
+- [x] 17. Attachments cannot be downloaded
+- [x] 18. Location/attachment/web links open inside app replacing chat
+- [x] 19. target=_blank opens in same screen
+- [x] 20. File picker has no camera capture option
+- [x] 21. Full-screen video playback doesn't work
 
 ## Loading and errors
-- [ ] 22. Blank-screen watchdog never triggers
-- [ ] 23. Auto-retry stops after 8 tries (~56s) despite "continues on its own"
-- [ ] 24. No internet on first launch -> bundled offline copy never used
+- [x] 22. Blank-screen watchdog never triggers
+- [x] 23. Auto-retry stops after 8 tries (~56s) despite "continues on its own"
+- [x] 24. No internet on first launch -> bundled offline copy never used
 
 ## Ship
-- [ ] Bump 1.1.27 / versionCode 37 / iOS 37
-- [ ] Build APK + iOS zip, verify, commit, push, Render health
+- [x] Bump 1.1.27 / versionCode 37 / iOS 37
+- [x] Build APK + iOS zip, verify, commit, push, Render health
 
 ## Release 1.1.27 — 24-issue fix pass (COMPLETE)
 
