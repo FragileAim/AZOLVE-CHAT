@@ -651,3 +651,93 @@ zero exceptions.
   `verify-screen-share` 56/56, `verify-live-busy` all,
   `verify-call-fixes` 8/8, `verify-native-fixes` 24/24 (after the APK exists)
 - `measure-caption-quality.mjs` — all requirements passed
+
+## Release 1.1.36 — never drop a spoken sentence, never rewrite a typed one
+
+Reported: "When we are continuously talking on a call, not all sentences are being
+translated continuously" and "in the chat sometime it auto changes what we have
+written — like if i write hii sometime it converts to something else translated".
+
+### Root causes (both reproduced before changing code)
+- [x] C1 reproduced by reading `serverEngine.send()`: `if (inFlight >= 2) return;`
+      discards a captured slice instead of queueing it. VAD cuts a slice every
+      ~1-2 s of speech, round trip is 0.7-2 s, so the 3rd sentence of a burst was
+      deleted silently.
+- [x] C2 reproduced against the real provider chain: `detectLanguage('hii')` is
+      `'und'`, and `translateMessage` still called `translateText(body,'und','hi')`.
+      Measured: `"hii"` -> `"aap acha dance krte ho"`, `"ok"` -> `"Ap btao"`,
+      `"hii how are you"` -> `"इसे कहते हैं दोस्ती"`.
+
+### Fixes
+- [x] C1: FIFO queue in `livecaption.js`; concurrency cap decides speed, never loss
+- [x] C1: bounded backlog (8) keeps newest audio, reports `backlog` status
+- [x] C1: clear the queue on stop()
+- [x] C2: `translateMessage` refuses to translate an unknown source language
+- [x] C2: stop rewriting `messages.original_lang` from an uncertain detection
+- [x] C2: reject implausible provider output (word-count blow-up) in `translateText`
+- [x] Regression suite for both (`verify-caption-queue` 18/18, `verify-chat-integrity` 73/73, both proven to fail on the pre-fix code)
+- [x] Rebuild, run all suites, ship 1.1.36 / versionCode 46
+
+### What was actually wrong
+
+**C1 — dropped sentences.** `serverEngine.send()` began with
+`if (inFlight >= 2) return;`. Two uploads in flight was the cap, and the third
+slice was *discarded*, not deferred. The VAD cuts on 380 ms of silence, so in
+continuous speech it emits a slice every 1–2 s, while a round trip takes
+600 ms-2 s. Under those numbers the queue overflows constantly and every third
+or fourth sentence disappears. Replaced with an explicit FIFO
+(`createServerEngine` now uses `sliceQueue`): uploads are serialised, so a slice
+is never dropped, and the only loss is a deliberate 8-slice overflow guard that
+keeps the newest audio and reports `backlog` instead of going quiet.
+
+**C2 — chat rewriting itself.** `translateMessage()` computed
+`const src = detectLanguage(body)` and then, even when that returned `'und'`,
+still called `translateText(body, 'und', to)`. A provider handed `'und'` guesses.
+Measured against the real chain:
+
+    "hii"             -> "aap acha dance krte ho"   (MyMemory, match 0.99)
+    "ok"              -> "Ap btao"                  (MyMemory, match 0.99)
+    "wait"            -> a KDE translator help string
+    "hii how are you" -> "इसे कहते हैं दोस्ती"
+
+Three rules now prevent it:
+1. `translateMessage` returns the body untouched when the source is unknown.
+2. `translateMessage` returns the body untouched when the viewer *is* the
+   sender — you never see your own message auto-translated.
+3. `translateText` rejects implausible output (word-count blow-up), and the
+   last-resort translation memory refuses anything under four words.
+The `UPDATE messages SET original_lang` write-back now also requires a
+confident detection, so a provider guess can no longer relabel a stored message.
+
+### Verification log (1.1.36)
+
+| suite | result |
+|---|---|
+| verify-caption-queue (new) | 18/18 |
+| verify-chat-integrity (new) | 82/82 |
+| e2e-chat-integrity (new, live API) | 10/10 |
+| verify-caption-quality | 65/65 |
+| verify-call-hooks | 21/21 |
+| verify-call-controls | 35/35 |
+| verify-caption-indicator | 35/35 |
+| verify-notifications | 62/62 |
+| verify-screen-share | 62/62 |
+
+Both new suites were run against the pre-fix code and fail there:
+
+- `verify-chat-integrity` on the old `translate.js`: 18 failures, including
+  `"hii" -> "aap acha dance krte ho"` and `"wait" -> KDE translator help`.
+- `e2e-chat-integrity` on the old server, through the real HTTP API with two
+  accounts: the sender's own `"hii"` came back as **`"this"`**, flagged
+  `translated: true`, and the recipient got `"यह"`. That is the reported bug,
+  reproduced end to end.
+- `verify-caption-queue` cannot even import the old file (`makeSliceQueue` did
+  not exist), which is the point.
+
+Server-side caption path re-measured against the protocol stub after the change:
+p50 **779 ms**, worst 2046 ms, 100% keyword recall on all four spoken clips, and
+silence/noise still produce no transcript.
+
+Artefacts: `outputs/AZOLVE-CHAT-1.1.36.apk` 3,481,778 B, versionCode 46,
+versionName 1.1.36, minSdk 24, targetSdk 34, signing cert SHA-256
+`d323377c…7e31` (unchanged, upgrades in place). iOS zip 724,588 B.

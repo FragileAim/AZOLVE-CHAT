@@ -278,7 +278,7 @@ export async function deliverMessage(message, conversationId) {
       clientId: message.client_id,
     };
     if (message.type === 'text' && !message.deleted) {
-      const t = await translateMessage(message, lang);
+      const t = await translateMessage(message, lang, { viewerId: p.user_id });
       payload = { ...payload, displayBody: t.text, translated: t.translated, displayLang: t.lang, translationProvider: t.provider };
     }
     payload.sender = sender ? { id: sender.id, displayName: sender.display_name, username: sender.username, avatar: sender.avatar } : null;

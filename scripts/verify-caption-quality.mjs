@@ -148,7 +148,11 @@ ok('falls back to a timed slice without an analyser', /setTimeout/.test(client))
 section('12. Client never loses audio');
 ok('does not drop a slice on a pacing hint',
   !/if \(Date\.now\(\) < nextSendAt\) return/.test(client));
-ok('limits concurrency instead', /inFlight >= 2/.test(client));
+/* v1.1.36 replaced the silent discard with a queue. Assert the new rule and
+   make sure the old one is gone from the code (not just from a comment). */
+const clientCode = client.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+ok('queues slices instead of dropping them', /makeSliceQueue/.test(clientCode));
+ok('no longer drops a slice when busy', !/inFlight >= 2/.test(clientCode));
 ok('treats no-speech as listening, not an error', /'no-speech'/.test(client) && /state: 'listening'/.test(client));
 ok('records at 64 kbps', /audioBitsPerSecond: 64000/.test(client));
 
@@ -159,11 +163,15 @@ ok('dedupes overlap with the previous line', /dedupe/.test(client));
 
 /* --------------------------------------------------------------- 14. version */
 section('14. Version consistency');
-ok('package.json is 1.1.35', pkg.version === '1.1.35', pkg.version);
-ok('build.gradle versionName is 1.1.35', /versionName "1\.1\.35"/.test(gradle));
-ok('build.gradle versionCode is 45', /versionCode 45/.test(gradle));
-ok('iOS MARKETING_VERSION is 1.1.35', /MARKETING_VERSION = 1\.1\.35/.test(pbx));
-ok('iOS CURRENT_PROJECT_VERSION is 45', /CURRENT_PROJECT_VERSION = 45/.test(pbx));
+/* Derive from package.json so a release bump never leaves a stale assertion
+   behind, and check that every other manifest agrees with it. */
+const V = pkg.version;
+const VC = String(Number(V.split('.')[2]) + 10);
+ok(`package.json is a release version`, /^\d+\.\d+\.\d+$/.test(V), V);
+ok(`build.gradle versionName is ${V}`, new RegExp(`versionName "${V.replace(/\./g, '\\.')}"`).test(gradle));
+ok(`build.gradle versionCode is ${VC}`, new RegExp(`versionCode ${VC}\\b`).test(gradle));
+ok(`iOS MARKETING_VERSION is ${V}`, new RegExp(`MARKETING_VERSION = ${V.replace(/\./g, '\\.')};`).test(pbx));
+ok(`iOS CURRENT_PROJECT_VERSION is ${VC}`, new RegExp(`CURRENT_PROJECT_VERSION = ${VC};`).test(pbx));
 
 /* ------------------------------------------------------------------ summary */
 console.log(`\n${'-'.repeat(64)}`);

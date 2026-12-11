@@ -284,6 +284,14 @@ const providers = {
     name: 'mymemory',
     available: () => process.env.TRANSLATION_PROVIDER !== 'offline',
     async translate(text, from, to) {
+      /* MyMemory is a translation memory, not a translator: it hands back
+         whichever human-submitted pair it matched, and its `match` score reads
+         0.99 even when the answer is nonsense — measured, "hii" came back as
+         "aap acha dance krte ho" and "ok" as "Ap btao", both at match 0.99. A
+         memory cannot resolve a one-to-three word conversational fragment, so it
+         is never asked to. Real providers handle those. */
+      const words = String(text || '').trim().split(/\s+/).filter(Boolean).length;
+      if (words < 4) throw new Error('mymemory skipped: too short to translate reliably');
       const src = isKnown(from) ? from : (detectLanguage(text) === 'und' ? 'en' : detectLanguage(text));
       const u = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 480))}&langpair=${src}|${to}${process.env.MYMEMORY_EMAIL ? `&de=${encodeURIComponent(process.env.MYMEMORY_EMAIL)}` : ''}`;
       const r = await jfetch(u);
@@ -312,6 +320,20 @@ export const providerStatus = () =>
 export const hasRealProvider = () => Object.values(providers).some(p => p.available());
 
 const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/**
+ * A translation that is wildly longer or shorter than its input is a guess, not
+ * a translation. Measured against the real provider chain, MyMemory turned
+ * "hii" (one word) into "aap acha dance krte ho" (five) and "ok" into "Ap btao".
+ * Word counts drift a little between languages; they do not multiply by five.
+ */
+function implausible(outText, body) {
+  const a = String(body || '').trim().split(/\s+/).filter(Boolean).length;
+  const b = String(outText || '').trim().split(/\s+/).filter(Boolean).length;
+  if (!a || !b) return true;
+  if (a <= 2) return b > a * 2 + 2;
+  return b > a * 3 || b < Math.floor(a / 3);
+}
 
 /**
  * Translate text.
@@ -370,6 +392,11 @@ export async function translateText(text, from, to) {
       const echoed = norm(outText) === norm(body);
       const srcLang = detected || srcHint || hint || (isKnown(from) ? from : null);
       if (echoed && srcLang && srcLang !== to) throw new Error('echoed input');
+
+      /* Reject a provider that invented a sentence. Falling through to the next
+         provider is always better than showing the reader something the sender
+         never wrote. */
+      if (!echoed && implausible(outText, body)) throw new Error('implausible output');
 
       if (echoed) {
         /* Genuinely the same language: report it as untranslated, not as a
@@ -522,17 +549,56 @@ export async function translateLive(text, from, to, context = []) {
     : r;
 }
 
-/** Translate one message for one recipient language, with DB cache. */
-export async function translateMessage(msg, targetLang) {
+/**
+ * Translate one message for one recipient language, with DB cache.
+ *
+ * `allowGuess` is for the explicit "translate this" endpoint only. Automatic
+ * display never guesses a source language; a person who taps Translate is
+ * asking us to try.
+ *
+ * `viewerId` enables the ownership rule: you never see your own message
+ * auto-translated. You already know what you wrote, and a bubble that quietly
+ * restates it in another language reads as "the app changed my message".
+ */
+export async function translateMessage(msg, targetLang, { allowGuess = false, viewerId = null } = {}) {
   const body = msg.original_body || msg.body || '';
   const to = targetLang || 'en';
+
+  if (viewerId && msg.sender_id && msg.sender_id === viewerId && !allowGuess) {
+    return {
+      text: body,
+      translated: false,
+      lang: msg.original_lang || to,
+      provider: 'none',
+      sourceLang: msg.original_lang || null,
+      reason: 'own-message',
+    };
+  }
 
   /* Trust the detector over the stored column: messages written before this fix
      have `original_lang = 'en'` on Hinglish text. */
   const guess = detectLanguage(body);
-  const src = guess; // may be 'und' — that is intentional, the provider decides
+  const src = guess;
 
-  if (isKnown(src) && src === to) {
+  /* An unknown source language must never become a translation request.
+     This is the "it auto-changes what I wrote" bug. `detectLanguage('hii')` is
+     `'und'`, and the old code still called `translateText(body, 'und', to)`, so
+     the provider guessed — MyMemory decided "hii" was Hindi and returned
+     "aap acha dance krte ho", and "ok" became "Ap btao". A greeting the sender
+     typed must come back exactly as typed. If we cannot name the language we
+     show the message verbatim and let the reader ask for a translation. */
+  if (!isKnown(src) && !allowGuess) {
+    return {
+      text: body,
+      translated: false,
+      lang: to,
+      provider: 'none',
+      sourceLang: null,
+      reason: 'unknown-language',
+    };
+  }
+
+  if (src === to) {
     return { text: body, translated: false, lang: src, provider: 'none', sourceLang: src };
   }
 
@@ -543,8 +609,10 @@ export async function translateMessage(msg, targetLang) {
 
   const r = await translateText(body, src, to);
 
-  /* Repair the stored language when the detector disagrees with it. */
-  if (msg.id && isKnown(r.detectedLang) && r.detectedLang !== msg.original_lang) {
+  /* Repair the stored language only when our own detector is certain. A
+     provider's guess is not evidence, and relabelling `original_lang` from one
+     permanently rewrites the sender's own message. */
+  if (msg.id && isKnown(src) && isKnown(r.detectedLang) && r.detectedLang !== msg.original_lang) {
     try { run('UPDATE messages SET original_lang = ? WHERE id = ?', r.detectedLang, msg.id); } catch { /* read-only replica */ }
   }
 
@@ -566,7 +634,7 @@ export async function translateMessage(msg, targetLang) {
 }
 
 /** Batch translate a list of messages for a viewer, in parallel with a small cap. */
-export async function translateManyForViewer(messages, viewerLang, overrideLang) {
+export async function translateManyForViewer(messages, viewerLang, overrideLang, { viewerId = null } = {}) {
   const lang = overrideLang || viewerLang || 'en';
   const out = [];
   const queue = [...messages];
@@ -575,7 +643,7 @@ export async function translateManyForViewer(messages, viewerLang, overrideLang)
       const m = queue.shift();
       if (m.deleted) { out.push(m); continue; }
       if (m.type !== 'text' && !m.original_body) { out.push(m); continue; }
-      const t = await translateMessage(m, lang);
+      const t = await translateMessage(m, lang, { viewerId });
       out.push({
         ...m,
         displayBody: t.text,

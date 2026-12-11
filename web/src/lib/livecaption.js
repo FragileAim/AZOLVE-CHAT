@@ -313,13 +313,56 @@ function makeVad(stream, ctx) {
 }
 
 /* --------------------------- engine 2: server ----------------------------- */
+/**
+ * A FIFO of captured audio slices with a single ordered worker.
+ *
+ * Exported so the "no spoken sentence is ever discarded" rule can be tested
+ * directly, with a fake slow upload, instead of only by reading the source.
+ * The bound exists for memory: if the provider falls more than `maxPending`
+ * slices behind, the oldest audio is dropped so captions stay near the speaker
+ * rather than replaying a minute-old conversation. Everything below the bound
+ * is delivered, in order, no matter how slow `upload` is.
+ */
+export function makeSliceQueue({ upload, isStopped = () => false, maxPending = 8, onOverflow } = {}) {
+  const pending = [];
+  let draining = false;
+
+  const drain = async () => {
+    if (draining || isStopped()) return;
+    draining = true;
+    try {
+      while (!isStopped() && pending.length) {
+        const item = pending.shift();
+        try { await upload(item); } catch { /* upload reports its own errors */ }
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  return {
+    push(item) {
+      if (isStopped() || !item) return;
+      if (typeof item.size === 'number' && !item.size) return;
+      pending.push(item);
+      while (pending.length > maxPending) {
+        pending.shift();
+        onOverflow?.(maxPending);
+      }
+      drain();
+    },
+    clear() { pending.length = 0; },
+    get size() { return pending.length; },
+    get busy() { return draining; },
+  };
+}
+
 function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStart, source = 'mic' }) {
   let stopped = false;
   let paused = false;
   let recorder = null;
   let recStream = stream;
   let micFallback = null;
-  let inFlight = 0;
   let sliceTimer = null;
   let vadTimer = null;
   let audioCtx = null;
@@ -367,11 +410,7 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStar
     return t;
   };
 
-  const send = async (blob) => {
-    /* Two in flight is enough to overlap transcription with the next utterance
-       without letting a slow provider build a backlog. */
-    if (inFlight >= 2) return;
-    inFlight += 1;
+  const upload = async (blob) => {
     try {
       /* Decoding is the fragile step on mobile WebViews. If it fails we still
          upload the original recording — the server accepts any audio type — so
@@ -430,10 +469,24 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStar
       }
     } catch (e) {
       onStatus?.({ state: 'error', engine: 'server', error: String(e?.message || e) });
-    } finally {
-      inFlight -= 1;
     }
   };
+
+  /* Captured audio is never thrown away. v1.1.35 opened the send path with
+     `if (inFlight >= 2) return;`, which silently deleted a slice whenever two
+     requests were already out. The VAD cuts a slice roughly every one to two
+     seconds of speech while a round trip takes 0.7-2 s, so the third sentence of
+     any burst vanished without a trace — exactly the "not every sentence gets
+     translated" report. Slices now join a FIFO and drain in order. */
+  const queue = makeSliceQueue({
+    upload,
+    isStopped: () => stopped,
+    onOverflow: (n) => {
+      log('caption backlog over ' + n + ' slices — dropped the oldest');
+      onStatus?.({ state: 'throttled', engine: 'server', retryAfterMs: sliceMs, error: 'backlog' });
+    },
+  });
+  const send = (blob) => queue.push(blob);
 
   /* The call's mic stream is not always recordable as-is: a track can be
      ended (device switch, retry after a failed getUserMedia, a previous
@@ -522,7 +575,7 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStar
       const hadSpeech = stats.speechMs >= VAD.MIN_SPEECH_MS;
       if (chunks.length && hadSpeech) {
         const blob = new Blob(chunks, { type: mime || 'audio/webm' });
-        send(blob).catch(() => {});
+        send(blob);
       } else if (chunks.length) {
         log('dropped a silent slice', Math.round(stats.elapsedMs) + 'ms');
       }
@@ -586,6 +639,8 @@ function serverEngine({ stream, lang, targetLang, onSegment, onStatus, sliceStar
     resume() { if (!stopped) { paused = false; startSlice(); } },
     stop() {
       stopped = true;
+      /* A hung-up call has nowhere to put its backlog. */
+      queue.clear();
       clearTimeout(sliceTimer);
       clearInterval(vadTimer);
       try { if (recorder?.state === 'recording') recorder.stop(); } catch { /* already stopped */ }

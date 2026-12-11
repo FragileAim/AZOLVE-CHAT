@@ -49,7 +49,7 @@ r.get('/', requireAuth, async (req, res) => {
     if (!c.lastMessage || c.lastMessage.type !== 'text') return;
     const full = get('SELECT * FROM messages WHERE id = ?', c.lastMessage.id);
     if (!full) return;
-    const t = await translateMessage({ ...full, original_body: full.original_body ?? full.body }, c.languageOverride || lang);
+    const t = await translateMessage({ ...full, original_body: full.original_body ?? full.body }, c.languageOverride || lang, { viewerId: req.user.id });
     c.lastMessage.displayBody = t.text;
     c.lastMessage.translated = t.translated;
   }));
@@ -128,7 +128,7 @@ r.get('/:id/messages', requireAuth, (req, res) => {
     AND (scheduled_for IS NULL OR scheduled_for <= ? OR sender_id = ?) ORDER BY created_at DESC LIMIT ?`, conv.id, before, now(), req.user.id, limit);
   const ordered = rows.reverse();
   const lang = me.language_override || req.user.language || 'en';
-  translateManyForViewer(ordered.map(m => ({ ...m, original_body: m.original_body ?? m.body })), lang).then((translated) => {
+  translateManyForViewer(ordered.map(m => ({ ...m, original_body: m.original_body ?? m.body })), lang, null, { viewerId: req.user.id }).then((translated) => {
     const withMeta = translated.map(m => {
       const reactions = all('SELECT emoji, user_id FROM reactions WHERE message_id = ?', m.id);
       const reply = m.reply_to ? get('SELECT id, body, sender_id, type FROM messages WHERE id = ?', m.reply_to) : null;
@@ -308,7 +308,10 @@ r.post('/:id/translate', requireAuth, (req, res) => {
   const { messageId, lang } = req.body || {};
   const m = get('SELECT * FROM messages WHERE id = ?', messageId);
   if (!m) return err(res, 404, 'Message not found');
-  translateMessage({ ...m, original_body: m.original_body ?? m.body }, lang || req.user.language).then(t => res.json(t));
+  /* Explicit request: the reader asked for a translation, so an unplaceable
+     source language may be guessed at. Automatic display never does this. */
+  translateMessage({ ...m, original_body: m.original_body ?? m.body }, lang || req.user.language, { allowGuess: true, viewerId: req.user.id })
+    .then(t => res.json(t));
 });
 
 /** Delivers scheduled messages whose time has come. Called by the scheduler. */

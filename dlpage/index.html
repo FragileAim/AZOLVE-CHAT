@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AZOLVE CHAT 1.1.35 — Download</title>
+<title>AZOLVE CHAT 1.1.36 — Download</title>
 <style>
   :root{
     --ink:#0b0d12; --card:#141821; --line:#242a36; --text:#eef1f7; --dim:#98a2b6;
@@ -65,35 +65,35 @@
     <div class="logo">AZ</div>
     <div>
       <h1>AZOLVE CHAT</h1>
-      <div class="sub">AZOLVE INFOTECH · Build 1.1.35</div>
+      <div class="sub">AZOLVE INFOTECH · Build 1.1.36</div>
     </div>
   </header>
 
   <div class="card">
-    <div class="ver"><span class="dot"></span>Latest build · 1.1.35</div>
+    <div class="ver"><span class="dot"></span>Latest build · 1.1.36</div>
     <h2>What changed in this build</h2>
     <ul>
-      <li><b>Live translation is faster. Much faster.</b> I measured it instead of guessing. The old pipeline took 1423&nbsp;ms for the first sentence and then stalled completely on the second, because a rate-limit bug turned every provider 429 into a server error and killed captions for the rest of the call. That bug is fixed. A short wait is now absorbed by the server instead of throwing the audio away, and a burst allowance lets two or three sentences through instantly before the provider's per-minute limit starts pacing. Measured end to end, the median caption now lands in about 750&nbsp;ms, with a burst path around 330&nbsp;ms.</li>
-      <li><b>It no longer invents words when nobody is speaking.</b> This was the real cause of captions appearing on their own. Every slice of audio was uploaded whether or not anyone was talking, and Whisper &mdash; which is trained on subtitled video &mdash; fills silence with things like &ldquo;Thank you for watching&rdquo;. The app now listens for actual speech before recording, and the server asks Whisper for its own confidence numbers and refuses any transcript the model itself does not believe. Silence and room noise now produce nothing at all, which is correct.</li>
-      <li><b>Sentences are no longer cut in half.</b> The old recorder used a fixed three-second timer, so it chopped words at both ends and Whisper had to guess at the fragments. Recording now stops on a natural pause after you finish speaking, and a slice that contains no speech is never sent.</li>
-      <li><b>The translation now points the right way.</b> The source language used to come from a small word-list guesser working on a three-word fragment, which is far too little evidence &mdash; a Hindi sentence could be labelled English and translated backwards. Whisper reports the language it actually heard, and that is now what decides the direction. Your own detector is only a fallback.</li>
-      <li><b>Names stop drifting between sentences.</b> Each slice used to be transcribed in isolation, so &ldquo;Abhishek&rdquo; could become &ldquo;Abhi shake&rdquo; two sentences later. The recent transcript is now passed back to Whisper as context, with a guard against it simply repeating itself.</li>
-      <li><b>Cleaner audio going in.</b> The browser used to downsample by throwing samples away, which folds high-frequency noise straight into the speech band. It now resamples properly with a real filter, and records at 64&nbsp;kbps instead of 32.</li>
-      <li><b>Everything from 1.1.34 is still in.</b> The black call screen stays fixed, calls are wrapped in their own error boundary, live captions keep running when you mute, and the ongoing-call notification carries working Mute, Speaker and End call buttons.</li>
+      <li><b>Every sentence you speak now gets translated.</b> This was a real bug and it was mine. When two caption requests were already in flight, the app threw the next slice of recorded audio away instead of waiting its turn. In continuous speech the recorder cuts a slice every second or two while a round trip takes about the same, so roughly every third sentence was deleted before it ever reached the server. Captured audio now goes into a queue and is delivered in the order you spoke it. Nothing you say is discarded; if the provider falls far enough behind that the queue has to shed audio, the app tells you instead of going quiet.</li>
+      <li><b>The app no longer changes what you typed.</b> This was the &ldquo;I write <i>hii</i> and it turns into something else&rdquo; problem, and it was worse than it looked. The language detector could not place a short greeting, and instead of leaving it alone the app asked a translation provider to guess. Measured against the real chain, <i>hii</i> came back as &ldquo;aap acha dance krte ho&rdquo;, <i>ok</i> as &ldquo;Ap btao&rdquo;, and <i>wait</i> as a paragraph of KDE translator help text. If the app cannot name the language of a message, it now shows the message exactly as written.</li>
+      <li><b>You always see your own words.</b> Your own messages are never auto-translated back at you, in the thread or after a reload. You already know what you wrote, and a bubble that quietly restates it in another language reads as the app editing you. The person you are writing to still gets the translation.</li>
+      <li><b>Short messages are left alone.</b> Greetings, acknowledgements and one-word replies &mdash; <i>hii, hi, ok, yes, no, hmm, thanks</i> &mdash; are never rewritten. A translation memory cannot resolve a one-to-three word fragment, so it is no longer asked to.</li>
+      <li><b>A provider that invents a sentence is rejected.</b> If a translation comes back wildly longer or shorter than what was sent, it is treated as a failed guess and the next provider is tried. Showing you nothing is better than showing you something the sender never wrote.</li>
+      <li><b>Your stored message is never relabelled.</b> The app used to overwrite a message's recorded language whenever a provider disagreed with its own detector, which could permanently re-tag a message you had already sent. That write now requires the app's own detector to be certain.</li>
+      <li><b>Everything from 1.1.35 is still in.</b> Captions land in about 750&nbsp;ms instead of 1.4&nbsp;s and then stalling, silence no longer produces &ldquo;Thank you for watching&rdquo;, sentences are cut on pauses instead of a timer, and the black call screen stays fixed.</li>
     </ul>
   </div>
 
   <div class="row">
-    <a class="dl" href="AZOLVE-CHAT-1.1.35.apk" download>
+    <a class="dl" href="AZOLVE-CHAT-1.1.36.apk" download>
       <div class="ic">
         <svg viewBox="0 0 24 24"><path d="M17.6 9.5h-1.2V6.2A4.4 4.4 0 0 0 12 1.8 4.4 4.4 0 0 0 7.6 6.2v3.3H6.4A1.9 1.9 0 0 0 4.5 11.4v7.3a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9v-7.3a1.9 1.9 0 0 0-1.9-1.9Zm-8.4-3.3A2.8 2.8 0 0 1 12 3.4a2.8 2.8 0 0 1 2.8 2.8v3.3H9.2Z"/></svg>
       </div>
       <div>
         <div class="t">Android APK</div>
-        <div class="m">3.3 MB · versionCode 45</div>
+        <div class="m">3.3 MB · versionCode 46</div>
       </div>
     </a>
-    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.35.zip" download>
+    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.36.zip" download>
       <div class="ic ios">
         <svg viewBox="0 0 24 24"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.9-3-.8-1.5 0-2.9.9-3.7 2.3-1.6 2.7-.4 6.8 1.1 9 .8 1.1 1.6 2.3 2.8 2.2 1.1 0 1.5-.7 2.9-.7s1.7.7 2.9.7 2-1.1 2.7-2.2c.9-1.2 1.2-2.4 1.2-2.5-.1 0-2.4-.9-2.4-3.6ZM14.1 5.6c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.8-.9 2.8 1 .1 2-.5 2.7-1.3Z"/></svg>
       </div>
@@ -121,12 +121,12 @@
       Screen capture on Android always shows a system consent dialog — this is an Android requirement, not an app permission, and it cannot be skipped.
       While you are sharing, a <b>“Sharing your screen”</b> notification stays in the shade; it is what keeps the capture alive, and it goes away when you stop.
       If the button reports that screen sharing is not available, the device or the OS version does not support display capture.
-      Build 1.1.35 has been verified by static checks, APK inspection, server-side call tests and a two-party headless-browser call flow; a physical-device pass is still recommended for the capture path.
+      Build 1.1.36 has been verified by static checks, APK inspection, server-side call tests, a two-party headless-browser call flow, and a new end-to-end chat test that sends the exact strings from the bug report through the real API for two accounts. Against the previous build that test shows the sender's own &ldquo;hii&rdquo; arriving as &ldquo;this&rdquo;; against this build it arrives untouched. A physical-device pass is still recommended for the audio capture path.
       Live translation speed depends on which speech provider the server has keys for. With a Groq key configured the pipeline runs near real time, and that is what this build is tuned for. On the Gemini free tier the quota is only three requests a minute, so captions pace themselves at roughly one slice every twenty seconds &mdash; if captions feel slow, check that the server has a valid Groq key.
     </p>
   </div>
 
-  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.35</code></footer>
+  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.36</code></footer>
 </div>
 </body>
 </html>

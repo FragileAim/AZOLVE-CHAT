@@ -1,6 +1,6 @@
 {
-  "at": "2026-12-11T08:24:44.775Z",
-  "base": "http://127.0.0.1:3000",
+  "at": "2026-12-11T11:27:20.756Z",
+  "base": "http://127.0.0.1:3001",
   "status": {
     "speechEngine": "groq:whisper-large-v3-turbo",
     "canTranscribe": true,
@@ -49,35 +49,35 @@
   "rows": [
     {
       "id": "en_meeting",
-      "ms": 758,
+      "ms": 779,
       "source": "Hello, I am calling about the meeting tomorrow morning at ten o'clock.",
       "translated": "नमस्ते, मैं कल सुबह दस बजे होने वाली बैठक के बारे में फोन कर रहा हूँ।",
       "engine": "groq:whisper-large-v3-turbo"
     },
     {
       "id": "en_numbers",
-      "ms": 331,
+      "ms": 355,
       "source": "The invoice number is four seven two nine, and the total is twelve thousand rupees.",
       "translated": "चालान संख्या चार सात दो नौ है, और कुल राशि बारह हजार रुपये है।",
       "engine": "groq:whisper-large-v3-turbo"
     },
     {
       "id": "en_names",
-      "ms": 339,
+      "ms": 365,
       "source": "Please tell Abhishek that the Ahmedabad office will reopen on Monday.",
       "translated": "कृपया अभिषेक को बताएं कि अहमदाबाद कार्यालय सोमवार को फिर से खुलेगा।",
       "engine": "groq:whisper-large-v3-turbo"
     },
     {
       "id": "hi_meeting",
-      "ms": 2101,
+      "ms": 2046,
       "source": "नमस्ते, मैं कल सुबह दस बजे की मीटिंग के बारे में बात कर रहा हूँ।",
       "translated": "Hello, I'm talking about the meeting tomorrow morning at 10 AM.",
       "engine": "groq:whisper-large-v3-turbo"
     },
     {
       "id": "silence",
-      "ms": 2886,
+      "ms": 2867,
       "source": "",
       "translated": "",
       "reason": "no-speech",
