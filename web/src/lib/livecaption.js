@@ -251,8 +251,13 @@ const VAD = {
   MIN_SPEECH_MS: 420,
   /* Hard cap so a monologue still produces captions. */
   MAX_SLICE_MS: 9000,
-  /* Dead air that is trimmed rather than uploaded. */
-  IDLE_TRIM_MS: 1400,
+  /* Dead air that is trimmed rather than uploaded. This is a memory bound, not
+     a caption trigger: a slice with no speech is never sent either way. It was
+     1.4 s, which restarted the recorder every 1.4 s for as long as the line was
+     quiet — over 400 times in a ten-minute call, and it risked clipping the
+     first word of anyone who started speaking right on the boundary. Three
+     seconds bounds the waste without the churn. */
+  IDLE_TRIM_MS: 3000,
 };
 
 function makeVad(stream, ctx) {

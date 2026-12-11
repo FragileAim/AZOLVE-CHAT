@@ -635,6 +635,15 @@ genuine. It never claims to measure the ASR model's own word error rate.
   immediately and only sustained speech is paced. This is what took p50 from
   3242 ms to 758 ms.
 
+### One more fix found by the two-party call harness
+`scripts/diag-call-black.mjs` drives a real call between two headless browsers.
+With the new VAD it showed the recorder restarting every 1.4 s of silence —
+over 400 times in a ten-minute quiet call, and it risked clipping the first word
+of anyone who started speaking right on the boundary. `IDLE_TRIM_MS` is now
+3 s: the same memory bound, a third of the churn. Restarts in the harness
+dropped from ~15 to 9 in the same window. Both sides still render the call with
+zero exceptions.
+
 ### Suites
 - `verify-caption-quality.mjs` (new) — **64/64**
 - `verify-call-hooks` 21/21, `verify-call-controls` 35/35,
