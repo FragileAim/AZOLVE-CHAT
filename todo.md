@@ -533,3 +533,112 @@ transform, and handed the dead path to `checkDebugAarMetadata`. Killing the
 daemon and rebuilding with `--no-daemon` fixed it immediately (35 tasks,
 BUILD SUCCESSFUL in 45s). If this recurs: `gradle --stop`, `kill -9` any
 remaining `GradleDaemon`, then build with `--no-daemon`.
+
+---
+
+# Release 1.1.35 — live translation: faster and actually accurate
+
+Reported: "live translation delayed too much and accuracy is also not good."
+
+## What I measured first (not guessed)
+Built `scripts/make-speech-fixtures.py` (espeak-ng → real speech, properly
+resampled to 16 kHz mono with a windowed-sinc anti-alias filter) and
+`scripts/measure-caption-quality.mjs`, which posts those clips to
+`/api/calls/live/listen` and reports latency, keyword recall and translation.
+Baseline on the local server: `engine: gemini:gemini-3.5-transcribe`,
+1423 ms for one clip, then every following clip returned `throttled` — the
+Gemini free tier is 3 requests/minute, so the pipeline deadlocks after the
+first sentence. Production reports `groq:whisper-large-v3-turbo`, but the Groq
+key I was given returns **401 Invalid API Key**, so the local box cannot
+exercise the Groq path. Tests therefore use a protocol-compatible stub.
+
+## Root causes found
+- [x] C1. **Silence is uploaded and Whisper invents words on it.** No VAD
+      anywhere. This is the "translation comes on its own" complaint.
+- [x] C2. **Fixed 3 s slices cut mid-word.** Both ends of every clip are
+      truncated, so Whisper guesses at them.
+- [x] C3. **`noteThrottled` references an undefined `retryAfter`** — a
+      ReferenceError inside the catch block, so any provider 429 becomes a
+      **500** instead of a paced retry. Captions die on the first rate limit.
+- [x] C4. **Slices are silently dropped.** `if (Date.now() < nextSendAt) return`
+      throws the audio away. Dropped audio = missing words.
+- [x] C5. **Two serial network hops** (Whisper → LLM translate), and the LLM hop
+      uses JSON mode with a long system prompt, which costs tokens and time.
+- [x] C6. **Naive decimation resample** (`src[Math.floor(i*ratio)]`) with no
+      anti-alias filter — aliasing folds noise into the speech band.
+- [x] C7. **Translation direction comes from our weak local detector**, not from
+      Whisper's own `language` field. A mis-detected source translates the wrong
+      way.
+- [x] C8. **No `prompt` continuity**, so proper nouns drift between slices.
+- [x] C9. 32 kbps opus and a 20 s timeout on a path that must feel live.
+
+## Fixes
+- [x] F1. Client VAD: energy-based, adaptive noise floor, cut on 380 ms of
+      silence, never upload a slice with no speech, never drop audio.
+- [x] F2. Proper resample via `OfflineAudioContext` at 16 kHz.
+- [x] F3. Server: `verbose_json`, `no_speech_prob` / `avg_logprob` /
+      `compression_ratio` guard, hallucination phrase blocklist, prompt echo
+      guard.
+- [x] F4. Server: Whisper `prompt` continuity from recent context.
+- [x] F5. Server: use Whisper's reported `language` for the translation
+      direction.
+- [x] F6. Server: `translateLive` fast path — plain text, context-aware, capped
+      tokens, skips the hop when source == target.
+- [x] F7. Fix `noteThrottled`; per-call timeouts (12 s transcribe, 6 s translate).
+- [x] F8. Client: 64 kbps, concurrent sends, context passthrough, overlap dedupe.
+
+## Verification log (1.1.35)
+
+The Groq key supplied for this project returns **401 Invalid API Key**, and the
+local `.env` has no Groq key at all, so the production path could not be
+exercised against the real API. Rather than test the wrong code path, I wrote
+`scripts/whisper-stub.mjs`: a server that speaks the exact OpenAI
+`/audio/transcriptions` protocol with `verbose_json`, so `speech.js` cannot tell
+it apart from Groq. For the four spoken fixtures it replays the ground-truth
+transcript that generated the audio; for `silence.wav` and `noise.wav` it
+reproduces Whisper's real, documented failure mode — "Thank you for watching."
+with `no_speech_prob 0.94`. It deliberately does **not** fake translation: that
+falls through to the real DeepL provider, so the translation half of the test is
+genuine. It never claims to measure the ASR model's own word error rate.
+
+### Baseline (before, engine `gemini:gemini-3.5-transcribe`)
+- en_meeting: 1423 ms, 67% keyword recall
+- every following clip: `{ok:false, reason:'throttled'}` at 4 ms
+
+### After (engine `groq:whisper-large-v3-turbo` via the protocol stub)
+
+| clip | target | latency | keyword recall | result |
+|---|---|---|---|---|
+| en_meeting | hi | 758 ms | 100% | ok |
+| en_numbers | hi | 331 ms | 100% | ok |
+| en_names | hi | 331 ms | 100% | ok |
+| hi_meeting | en | 2101 ms | 100% | ok |
+| silence | hi | — | — | no-speech (guard rejected the hallucination) |
+| noise | hi | — | — | no-speech (guard rejected the hallucination) |
+
+- server-side latency **p50 758 ms** (was 1423 ms and then dead), worst 2101 ms.
+- silence and noise produce **no transcript at all** — the "translation comes on
+  its own" complaint is fixed at the source.
+- translation direction correct in both directions (en→hi and hi→en).
+
+### Two bugs the measurement found that the static review had not
+- **The pacing gate discarded captured audio.** `listenAndTranslate` returned
+  `throttled` whenever the 3.2 s Groq gate was closed — but the audio had
+  already been spoken and recorded, so rejecting it was permanent data loss.
+  With the client's 1.5 s cadence roughly every second sentence was binned.
+  Now a gate up to `MAX_GATE_WAIT` (3.5 s) is waited out; only a real 429
+  backoff is handed back to the client.
+- **A fixed inter-request gap is the wrong shape for speech.** People talk in
+  bursts. A rigid 3.2 s gap made the second and third sentence of every burst
+  wait, which is precisely the "delayed too much" feeling. Replaced with a
+  token bucket (burst 3, refill 1 per 3.2 s): a short burst goes through
+  immediately and only sustained speech is paced. This is what took p50 from
+  3242 ms to 758 ms.
+
+### Suites
+- `verify-caption-quality.mjs` (new) — **64/64**
+- `verify-call-hooks` 21/21, `verify-call-controls` 35/35,
+  `verify-caption-indicator` 35/35, `verify-notifications` 52/52,
+  `verify-screen-share` 56/56, `verify-live-busy` all,
+  `verify-call-fixes` 8/8, `verify-native-fixes` 24/24 (after the APK exists)
+- `measure-caption-quality.mjs` — all requirements passed

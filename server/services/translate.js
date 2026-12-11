@@ -392,6 +392,136 @@ export async function translateText(text, from, to) {
   };
 }
 
+/* ===========================================================================
+   Live translation — the caption path.
+
+   Chat translation can afford to be thorough: nobody is waiting mid-sentence.
+   A live caption cannot. Three things made the old path slow and imprecise:
+
+     1. It went through the generic `translateText` chain, which for the LLM
+        providers asks for a JSON object. JSON mode costs extra tokens and an
+        extra decoding constraint, and it buys nothing here — we already know
+        which language we are translating into.
+     2. Every line was translated in isolation, so pronouns and terminology
+        drifted from line to line.
+     3. A long system prompt was re-sent on every slice.
+
+   So: plain text out, a short instruction, the last couple of lines as
+   context, and a token cap sized to the input. Same provider order, far less
+   work per caption.
+=========================================================================== */
+
+const LIVE_LANG_NAME = {
+  en: 'English', hi: 'Hindi', ar: 'Arabic', gu: 'Gujarati', es: 'Spanish',
+  fr: 'French', de: 'German', zh: 'Chinese', ja: 'Japanese', ko: 'Korean',
+  pt: 'Portuguese', ru: 'Russian', it: 'Italian', tr: 'Turkish', id: 'Indonesian',
+  bn: 'Bengali', mr: 'Marathi', ta: 'Tamil', te: 'Telugu', ur: 'Urdu',
+  nl: 'Dutch', pl: 'Polish', vi: 'Vietnamese', th: 'Thai', he: 'Hebrew',
+  fa: 'Persian', sw: 'Swahili',
+};
+
+const liveLangName = c => LIVE_LANG_NAME[c] || c || 'English';
+
+/* Models like to decorate. Strip the wrappers that would otherwise appear in a
+   call caption as literal quotation marks or a "Translation:" label. */
+function tidyTranslation(out, original) {
+  let t = String(out || '').trim();
+  t = t.replace(/^(translation|translated|output)\s*[:\-—]\s*/i, '').trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith('\u201c') && t.endsWith('\u201d'))) {
+    t = t.slice(1, -1).trim();
+  }
+  /* Some models prepend the source line. Drop it. */
+  const nl = t.indexOf('\n');
+  if (nl > 0 && norm(t.slice(0, nl)) === norm(original)) t = t.slice(nl + 1).trim();
+  return t;
+}
+
+async function llmLiveTranslate(text, srcLang, to, context, provider) {
+  const isGroq = provider === 'groq';
+  const base = isGroq
+    ? (process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/+$/, '')
+    : 'https://api.openai.com/v1';
+  const key = isGroq ? process.env.GROQ_API_KEY : process.env.OPENAI_API_KEY;
+  const model = isGroq
+    ? (process.env.GROQ_TRANSLATE_MODEL || 'openai/gpt-oss-20b')
+    : (process.env.OPENAI_TRANSLATE_MODEL || 'gpt-4o-mini');
+
+  const recent = (Array.isArray(context) ? context : [])
+    .map(s => String(s || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(-3);
+
+  const system = [
+    `You are a simultaneous interpreter on a live call. Translate the speaker's line into ${liveLangName(to)}.`,
+    'Output only the translation. No quotes, no labels, no commentary, no original text.',
+    'Keep it spoken and natural, the way a person would say it out loud — not word-for-word.',
+    'Keep names, numbers, times and units exactly as spoken.',
+    recent.length ? 'The earlier lines are context only: use them to resolve pronouns and terminology, never translate them.' : '',
+  ].filter(Boolean).join(' ');
+
+  const user = recent.length
+    ? `Earlier lines:\n${recent.map(l => `- ${l}`).join('\n')}\n\nCurrent line:\n${text}`
+    : text;
+
+  const words = text.split(/\s+/).length;
+  const maxTokens = Math.min(400, Math.max(40, Math.round(words * 3.2) + 24));
+
+  const r = await jfetch(`${base}/chat/completions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      max_tokens: maxTokens,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+    }),
+  });
+
+  const raw = r.choices?.[0]?.message?.content || '';
+  const out = tidyTranslation(raw, text);
+  if (!out) throw new Error(`${provider}: empty translation`);
+  return out;
+}
+
+/**
+ * Translate one live caption line. Fast path first, full chain as a fallback.
+ * @param {string} text
+ * @param {string} from  language Whisper reported (may be 'und')
+ * @param {string} to    listener's language
+ * @param {string[]} [context] recent source lines, oldest first
+ */
+export async function translateLive(text, from, to, context = []) {
+  const body = String(text || '').trim();
+  if (!body) return { text: '', provider: 'none', translated: false, detectedLang: null, reason: 'empty' };
+
+  const src = isKnown(from) ? from : detectLanguage(body);
+  if (isKnown(src) && src === to) {
+    return { text: body, provider: 'none', translated: false, detectedLang: src, reason: 'same-language' };
+  }
+
+  const failures = [];
+  for (const provider of ['groq', 'openai']) {
+    if (!providers[provider].available()) continue;
+    try {
+      const out = await llmLiveTranslate(body, src, to, context, provider);
+      if (norm(out) === norm(body) && isKnown(src) && src !== to) throw new Error('echoed input');
+      return { text: out, provider, translated: true, detectedLang: isKnown(src) ? src : null };
+    } catch (e) {
+      failures.push(`${provider}:${e?.message || e}`);
+    }
+  }
+
+  /* No LLM available, or it failed: fall back to the full provider chain so a
+     deployment with only DeepL still gets captions. */
+  const r = await translateText(body, src, to);
+  return failures.length && !r.translated
+    ? { ...r, reason: `${r.reason || 'no-provider'} (${failures.join(' | ').slice(0, 160)})` }
+    : r;
+}
+
 /** Translate one message for one recipient language, with DB cache. */
 export async function translateMessage(msg, targetLang) {
   const body = msg.original_body || msg.body || '';

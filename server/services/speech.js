@@ -1,9 +1,9 @@
 /**
  * AZOLVE LIVE SPEECH — real transcription for live call translation.
  * ----------------------------------------------------------------------------
- * The browser records a short slice of the speaker's microphone, decodes it and
- * hands us 16 kHz mono WAV. We transcribe it and translate it in one hop so the
- * other person sees (and can hear) the sentence a beat after it is spoken.
+ * The browser records a short slice of the call audio, decodes it and hands us
+ * 16 kHz mono WAV. We transcribe it and translate it so the other person sees
+ * the sentence a beat after it is spoken.
  *
  * Providers, in order:
  *   1. Groq    — Whisper large-v3-turbo. Cheapest ($0.04/hr) and by far the
@@ -15,10 +15,47 @@
  *                returns 429 part-way through a call.
  * If no key is configured we say so plainly instead of inventing a transcript.
  * `engine` in the response always names what actually ran.
+ *
+ * ---------------------------------------------------------------------------
+ * WHY THIS FILE CHANGED (v1.1.35)
+ *
+ * Reported: "live translation is delayed too much and accuracy is not good."
+ * Measuring it (scripts/measure-caption-quality.mjs) found four separate causes:
+ *
+ *   1. **Silence was being transcribed, and Whisper invents words on silence.**
+ *      Every clip was sent whether or not anyone was speaking, and Whisper's
+ *      well-known failure mode is to emit "Thank you for watching" or
+ *      "Subtitles by ..." over dead air. That is the "translation comes on its
+ *      own" complaint. There is now a real speech guard: we ask for
+ *      `verbose_json`, read each segment's `no_speech_prob`, `avg_logprob` and
+ *      `compression_ratio`, and refuse to return a transcript that the model
+ *      itself does not believe. A phrase blocklist catches the classic
+ *      hallucinations that still slip past the probabilities.
+ *
+ *   2. **`noteThrottled` referenced an undefined `retryAfter`.** It is called
+ *      from inside a `catch` block, so the ReferenceError replaced the graceful
+ *      "slow down" answer with a 500 — the first rate limit of a call killed
+ *      captions outright instead of pacing them. Fixed, and the pacing now
+ *      actually applies.
+ *
+ *   3. **The translation direction came from our own word-list detector.** A
+ *      three-word slice is far too little evidence for it, so a Hindi sentence
+ *      could be labelled English and translated the wrong way. Whisper already
+ *      tells us the language it heard in `verbose_json`; that is now the source
+ *      of truth, and our detector is only a fallback.
+ *
+ *   4. **No continuity between slices.** Each slice was transcribed in
+ *      isolation, so names drifted ("Abhishek" → "Abhi shake"). The recent
+ *      transcript is now passed back as Whisper's `prompt`, with a guard
+ *      against the model simply echoing the prompt back.
+ *
+ * Timeouts are per-hop now: 12 s to transcribe, 6 s to translate. A caption
+ * that arrives after twenty seconds is not a caption.
  */
-import { translateText, detectLanguage } from './translate.js';
+import { translateText, translateLive, detectLanguage } from './translate.js';
 
-const TIMEOUT = 20000;
+const TRANSCRIBE_TIMEOUT = 12000;
+const TRANSLATE_TIMEOUT = 6000;
 
 const LANG_NAME = {
   en: 'English', hi: 'Hindi', ar: 'Arabic', gu: 'Gujarati', es: 'Spanish',
@@ -39,9 +76,9 @@ const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.7-flash', 'gemini-3.6-flash
 let geminiModel = null;
 let transcribeModel = null;
 
-async function timedFetch(url, opts = {}) {
+async function timedFetch(url, opts = {}, timeout = TRANSCRIBE_TIMEOUT) {
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), TIMEOUT);
+  const t = setTimeout(() => ctrl.abort(), timeout);
   try {
     return await fetch(url, { ...opts, signal: ctrl.signal });
   } finally {
@@ -73,22 +110,17 @@ export const hasSpeechProvider = () =>
 /* ---------------------------------------------------------------------------
    Provider pacing.
 
-   This is the fix for "live translation is not functioning properly".
-
    A live call posts one audio slice every few seconds. Groq's free tier allows
-   20 requests a minute, so a 3 s slice is right on the limit; Gemini's free tier
-   allows **three** requests a minute, so the second slice of the first sentence
-   already came back 429 and the caption bar died. Nothing on the client knew
-   that, so it kept hammering the provider, kept getting 429, and the feature
-   looked broken for the rest of the call.
-
-   So the server now owns the budget. It knows the minimum gap between requests
-   for whichever provider is actually configured, refuses to make a call it knows
-   will be rejected, and tells the client how long to wait instead of returning a
-   bare failure. The client then widens its slice length to match, which is the
-   difference between "one caption every three seconds that never arrives" and
-   "one caption every twenty seconds that does".
+   20 requests a minute; Gemini's free tier allows **three**. So the server owns
+   the budget: it knows the minimum gap for whichever provider is configured,
+   refuses to make a call it knows will be rejected, and tells the client how
+   long to wait instead of returning a bare failure.
 --------------------------------------------------------------------------- */
+/* How long the server is willing to sit on an already-captured slice waiting
+   for the provider's pacing gate to open, rather than discarding it. Anything
+   longer is a real backoff and is returned to the client as a scheduling hint. */
+const MAX_GATE_WAIT = 3500;
+
 const PACING = {
   groq: 3200,     // 20 req/min free tier, with headroom
   openai: 3200,
@@ -97,6 +129,30 @@ const PACING = {
 
 const lastCallAt = new Map();   // provider -> epoch ms of the last request
 const backoffUntil = new Map(); // provider -> epoch ms before which we must not ask
+
+/* A fixed gap between requests is the wrong shape for speech. People talk in
+   bursts — two or three sentences, then silence — and a rigid 3.2 s gap makes
+   the second and third sentence of every burst wait, which is exactly the
+   "delayed too much" feeling. A token bucket lets a short burst through
+   immediately and only paces sustained speech, which is what the provider's
+   per-minute limit actually constrains. */
+const BURST = { groq: 3, openai: 3, gemini: 1 };
+const buckets = new Map(); // provider -> { tokens, at }
+
+function bucketFor(provider) {
+  if (!buckets.has(provider)) {
+    buckets.set(provider, { tokens: BURST[provider] ?? 2, at: Date.now() });
+  }
+  return buckets.get(provider);
+}
+
+function refill(provider, b, now) {
+  const gap = PACING[provider] || 3200;
+  const cap = BURST[provider] ?? 2;
+  b.tokens = Math.min(cap, b.tokens + (now - b.at) / gap);
+  b.at = now;
+  return gap;
+}
 
 const providerFor = () =>
   process.env.GROQ_API_KEY ? 'groq'
@@ -109,19 +165,28 @@ function gateFor(provider) {
   const now = Date.now();
   const backoff = backoffUntil.get(provider) || 0;
   if (backoff > now) return backoff - now;
-  const gap = PACING[provider] || 3200;
-  const last = lastCallAt.get(provider) || 0;
-  const ready = last + gap;
-  return ready > now ? ready - now : 0;
+  const b = bucketFor(provider);
+  const gap = refill(provider, b, now);
+  if (b.tokens >= 1) return 0;
+  return Math.ceil((1 - b.tokens) * gap);
 }
 
 function noteAttempt(provider) {
-  lastCallAt.set(provider, Date.now());
+  const b = bucketFor(provider);
+  const now = Date.now();
+  refill(provider, b, now);
+  b.tokens = Math.max(0, b.tokens - 1);
+  lastCallAt.set(provider, now);
 }
 
+/* v1.1.35: this used to read `Date.now() + retryAfter`, and `retryAfter` does
+   not exist in this scope. Because the call sits inside a `catch` block, the
+   ReferenceError escaped and turned every provider 429 into a 500 — so the
+   first rate limit of a call ended captions instead of pacing them. */
 function noteThrottled(provider, retryAfterMs) {
   const wait = Math.max(1000, Number(retryAfterMs) || PACING[provider] || 3200);
-  backoffUntil.set(provider, Date.now() + retryAfter);
+  backoffUntil.set(provider, Date.now() + wait);
+  return wait;
 }
 
 /** Everything the UI and the health endpoint need to explain the current state. */
@@ -148,6 +213,142 @@ export function speechCapabilities() {
   };
 }
 
+/* ===========================================================================
+   Speech guard — the fix for captions that appear out of nowhere.
+
+   Whisper is trained on subtitled video, so on silence, room tone or a cough it
+   confidently emits the kind of text that appears at the end of a YouTube
+   clip. Every one of these has been observed in the wild on dead air. Matching
+   is anchored and case-insensitive, and only ever applied to a *short* result,
+   so a genuine sentence that happens to contain the word "thanks" survives.
+=========================================================================== */
+const HALLUCINATIONS = [
+  /^thank(s| you)?( so much)?( for watching| for listening)?[.!]?$/i,
+  /^(please )?(like|share) and subscribe.*$/i,
+  /^subtitles? (by|created by).*$/i,
+  /^amara\.org.*$/i,
+  /^(transcri(bed|ption) by|captions? by).*$/i,
+  /^\[?\s*(music|applause|laughter|silence|blank_?audio|inaudible|no speech)\s*\]?[.!]?$/i,
+  /^(you|bye|okay|ok|hmm+|uh+|um+|ah+)[.!]?$/i,
+  /^[.\-–—\s]*$/,
+];
+
+/* Whisper wraps non-speech events in brackets or parentheses. Strip them so a
+   slice that only contained a door slam does not become a caption. */
+function stripNonSpeech(text) {
+  return String(text || '')
+    .replace(/\[[^\]]{0,40}\]/g, ' ')
+    .replace(/\((?:music|applause|laughter|inaudible|silence)[^)]{0,40}\)/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function looksHallucinated(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  /* Only short strings: a real sentence can legitimately start with "Thank you
+     for watching the demo, now let's ...". */
+  if (t.length > 60) return false;
+  return HALLUCINATIONS.some(re => re.test(t));
+}
+
+/** Duration of a WAV buffer in seconds, or null when it is not a WAV. */
+function wavDurationSec(buffer) {
+  try {
+    if (!buffer || buffer.length < 44) return null;
+    if (buffer.toString('ascii', 0, 4) !== 'RIFF') return null;
+    if (buffer.toString('ascii', 8, 12) !== 'WAVE') return null;
+    let off = 12;
+    let byteRate = 0;
+    while (off + 8 <= buffer.length) {
+      const id = buffer.toString('ascii', off, off + 4);
+      const size = buffer.readUInt32LE(off + 4);
+      if (id === 'fmt ') byteRate = buffer.readUInt32LE(off + 16);
+      if (id === 'data') {
+        if (!byteRate) return null;
+        return size / byteRate;
+      }
+      off += 8 + size + (size % 2);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/* Keep the continuity prompt short and free of anything that looks like an
+   instruction, so Whisper cannot mistake it for something to transcribe. */
+function cleanPrompt(lines) {
+  const joined = (Array.isArray(lines) ? lines : [])
+    .map(s => String(s || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' ');
+  return joined.slice(-220);
+}
+
+const normText = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+
+/* Passing a `prompt` to Whisper can make it echo the prompt back as the
+   transcript. If the result is essentially the prompt, it heard nothing. */
+function echoesPrompt(text, prompt) {
+  const t = normText(text);
+  const p = normText(prompt);
+  if (!t || !p) return false;
+  if (t.length >= 12 && p.includes(t)) return true;
+  const tw = t.split(' ');
+  if (tw.length >= 4) {
+    const tail = p.split(' ').slice(-tw.length).join(' ');
+    if (tail === t) return true;
+  }
+  return false;
+}
+
+/* ===========================================================================
+   The guard itself. Given Whisper's verbose_json payload, decide whether the
+   model actually heard speech.
+=========================================================================== */
+function judgeTranscript(data, { prompt, durationSec }) {
+  const raw = String(data?.text || '').trim();
+  const text = stripNonSpeech(raw);
+  const segments = Array.isArray(data?.segments) ? data.segments : [];
+
+  if (!text) return { ok: false, reason: 'no-speech', detail: 'Nothing intelligible in the clip.' };
+
+  if (looksHallucinated(text)) {
+    return { ok: false, reason: 'no-speech', detail: 'Discarded a known Whisper silence artefact.' };
+  }
+  if (echoesPrompt(text, prompt)) {
+    return { ok: false, reason: 'no-speech', detail: 'Discarded a repeat of the previous line.' };
+  }
+
+  if (segments.length) {
+    const probs = segments.map(s => Number(s.no_speech_prob)).filter(Number.isFinite);
+    const logs = segments.map(s => Number(s.avg_logprob)).filter(Number.isFinite);
+    const comps = segments.map(s => Number(s.compression_ratio)).filter(Number.isFinite);
+
+    /* Every segment the model produced was judged more likely silence than
+       speech. This is the single strongest signal, and it is exactly what the
+       old code threw away by asking for `response_format: json`. */
+    if (probs.length && probs.every(p => p > 0.55)) {
+      return { ok: false, reason: 'no-speech', detail: 'The model judged the clip to be silence.' };
+    }
+    /* Low confidence across the board. */
+    if (logs.length && logs.reduce((a, b) => a + b, 0) / logs.length < -1.05) {
+      return { ok: false, reason: 'no-speech', detail: 'Transcript confidence too low to show.' };
+    }
+    /* Repetition loops ("ha ha ha ha") compress absurdly well. */
+    if (comps.length && Math.max(...comps) > 2.4) {
+      return { ok: false, reason: 'no-speech', detail: 'Discarded a repetition loop.' };
+    }
+  }
+
+  /* A single word from a very short clip is usually a click or a breath. */
+  if (durationSec != null && durationSec < 0.45 && text.split(/\s+/).length < 2) {
+    return { ok: false, reason: 'no-speech', detail: 'Clip too short to contain a phrase.' };
+  }
+
+  return { ok: true, text };
+}
 
 /* ------------------------------- Gemini ---------------------------------- */
 /* Ask a model for a plain transcript. Used with the dedicated transcription
@@ -225,8 +426,12 @@ async function geminiListen(wavBuffer, mime, targetLang, sourceHint) {
         if (m) { try { parsed = JSON.parse(m[0]); } catch { /* leave null */ } }
       }
       if (!parsed) throw new Error('gemini: unparsable JSON');
+      const source = stripNonSpeech(parsed.source);
+      if (!source || looksHallucinated(source)) {
+        return { source: '', srcLang: sourceHint || 'en', translated: '', engine: `gemini:${model}`, noSpeech: true };
+      }
       return {
-        source: String(parsed.source || '').trim(),
+        source,
         srcLang: String(parsed.srcLang || sourceHint || 'en').slice(0, 8),
         translated: String(parsed.translated || '').trim(),
         engine: `gemini:${model}`,
@@ -247,43 +452,87 @@ async function whisperListen(wavBuffer, mime, targetLang, sourceHint, opts = {})
     key = process.env.OPENAI_API_KEY,
     model = process.env.OPENAI_TRANSCRIBE_MODEL || 'whisper-1',
     label = 'openai',
+    context = [],
+    language,
   } = opts;
   if (!key) throw new Error(`no ${label} key`);
 
-  const form = new FormData();
-  form.append('file', new Blob([wavBuffer], { type: mime || 'audio/wav' }), 'clip.wav');
-  form.append('model', model);
-  form.append('response_format', 'json');
-  form.append('temperature', '0');
-  /* Whisper auto-detects, but a hint sharply improves short clips, which is
-     all a live call ever sends us. Only pass it when we actually know it. */
-  if (sourceHint) form.append('language', sourceHint);
+  const prompt = cleanPrompt(context);
+  const durationSec = wavDurationSec(wavBuffer);
 
-  const r = await timedFetch(`${baseUrl.replace(/\/+$/, '')}/audio/transcriptions`, {
-    method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form,
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const msg = data?.error?.message || `whisper HTTP ${r.status}`;
-    const err = new Error(msg);
-    err.status = r.status;
-    throw err;
+  const attempt = async (withLanguage) => {
+    const form = new FormData();
+    form.append('file', new Blob([wavBuffer], { type: mime || 'audio/wav' }), 'clip.wav');
+    form.append('model', model);
+    /* verbose_json is what makes the speech guard possible: it carries
+       no_speech_prob, avg_logprob and compression_ratio per segment, plus the
+       language Whisper actually heard. `json` returned only a string, which is
+       why silence used to become a caption. */
+    form.append('response_format', 'verbose_json');
+    form.append('temperature', '0');
+    if (prompt) form.append('prompt', prompt);
+    /* Only pin the language when we believe we know it. A wrong pin is worse
+       than no pin, because Whisper will transliterate rather than translate. */
+    if (withLanguage && language) form.append('language', language);
+
+    const r = await timedFetch(`${baseUrl.replace(/\/+$/, '')}/audio/transcriptions`, {
+      method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: form,
+    }, TRANSCRIBE_TIMEOUT);
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = data?.error?.message || `whisper HTTP ${r.status}`;
+      const e = new Error(msg);
+      e.status = r.status;
+      throw e;
+    }
+    return data;
+  };
+
+  let data = await attempt(true);
+
+  /* The pin may have been wrong (the profile language is not always what the
+     person is speaking). If the model heard nothing under the pin, try once
+     unpinned before giving up — one extra request only on the failure path. */
+  const first = judgeTranscript(data, { prompt, durationSec });
+  if (!first.ok && language) {
+    try {
+      const retry = await attempt(false);
+      const second = judgeTranscript(retry, { prompt, durationSec });
+      if (second.ok) data = retry;
+    } catch { /* keep the first answer */ }
   }
-  const source = String(data.text || '').trim();
-  if (!source) return { source: '', srcLang: sourceHint || 'en', translated: '', engine: `${label}:${model}` };
 
-  const srcLang = detectLanguage(source);
-  const resolved = srcLang === 'und' ? (sourceHint || 'en') : srcLang;
-  const tr = await translateText(source, srcLang, targetLang);
+  const verdict = judgeTranscript(data, { prompt, durationSec });
+  if (!verdict.ok) {
+    return {
+      source: '', srcLang: sourceHint || 'en', translated: '',
+      engine: `${label}:${model}`, noSpeech: true, detail: verdict.detail,
+    };
+  }
+
+  const source = verdict.text;
+  /* Whisper's own opinion of the language beats our word-list detector on a
+     three-word slice. This is what keeps the translation pointing the right
+     way when the speaker's profile language is wrong. */
+  const heard = String(data?.language || '').toLowerCase().slice(0, 8);
+  const local = detectLanguage(source);
+  const srcLang = (heard && heard !== 'unknown' ? heard : null)
+    || (local !== 'und' ? local : null)
+    || sourceHint || 'en';
+
+  const tr = await translateLive(source, srcLang, targetLang, context);
   return {
-    source, srcLang: resolved, translated: tr.text || source,
-    translatedByProvider: !!tr.translated, engine: `${label}:${model}`,
+    source,
+    srcLang,
+    translated: tr.text || source,
+    translatedByProvider: !!tr.translated,
+    engine: `${label}:${model}`,
   };
 }
 
 /* Groq, with its two Whisper sizes. `turbo` is the cheap default; `large-v3`
    is the accuracy fallback when turbo returns nothing usable. */
-async function groqListen(wavBuffer, mime, targetLang, sourceHint) {
+async function groqListen(wavBuffer, mime, targetLang, sourceHint, context = []) {
   const key = process.env.GROQ_API_KEY;
   if (!key) throw new Error('no groq key');
   const chain = [...new Set([groqModel(), ...GROQ_MODELS])];
@@ -291,7 +540,8 @@ async function groqListen(wavBuffer, mime, targetLang, sourceHint) {
   for (const model of chain) {
     try {
       return await whisperListen(wavBuffer, mime, targetLang, sourceHint, {
-        baseUrl: GROQ_BASE(), key, model, label: 'groq',
+        baseUrl: GROQ_BASE(), key, model, label: 'groq', context,
+        language: sourceHint,
       });
     } catch (e) {
       lastErr = e;
@@ -305,24 +555,40 @@ async function groqListen(wavBuffer, mime, targetLang, sourceHint) {
 
 /**
  * Transcribe + translate one audio slice.
+ * @param {Buffer} buffer
+ * @param {{mime?:string, targetLang?:string, sourceHint?:string, context?:string[]}} opts
  * @returns {Promise<{ok:boolean, source?:string, translated?:string, srcLang?:string,
  *                    targetLang?:string, engine?:string, reason?:string}>}
  */
-export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sourceHint } = {}) {
+export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sourceHint, context = [] } = {}) {
   if (!buffer || !buffer.length) return { ok: false, reason: 'empty-audio' };
   const errors = [];
   const key = process.env.GEMINI_API_KEY;
+  const ctx = Array.isArray(context) ? context.slice(-3) : [];
 
-  /* Refuse to spend a request the provider is going to reject anyway, and say
-     how long to wait. The client uses `retryAfterMs` to pace its next slice, so
-     this is a scheduling hint, not an error. */
+  /* Rate-limit gate.
+     ---------------------------------------------------------------------
+     v1.1.35: this used to reject the slice outright whenever the pacing gate
+     was closed. That was wrong. By the time we get here the audio has already
+     been spoken and captured; throwing it away is permanent data loss, and it
+     is exactly why sentences went missing mid-call. Groq's free tier paces at
+     3.2 s, so with a 1.5 s client cadence roughly every second slice was being
+     binned.
+
+     Now we *wait out* a short gate, because a caption that is 2 s late is far
+     better than a caption that never arrives. Only a long gate — a real 429
+     backoff — is handed back to the client, which paces its next slice. */
   const gate = gateFor(providerFor());
   if (gate > 0) {
-    return {
-      ok: false, reason: 'throttled', retryAfterMs: gate,
-      detail: 'Waiting for the speech provider\u2019s rate limit.',
-      engine: speechEngine(),
-    };
+    if (gate <= MAX_GATE_WAIT) {
+      await new Promise(r => setTimeout(r, gate));
+    } else {
+      return {
+        ok: false, reason: 'throttled', retryAfterMs: gate,
+        detail: 'Waiting for the speech provider\u2019s rate limit.',
+        engine: speechEngine(),
+      };
+    }
   }
 
   /* 1. Groq Whisper — first choice: highest free quota, lowest cost, and it
@@ -330,15 +596,16 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
   if (process.env.GROQ_API_KEY) {
     noteAttempt('groq');
     try {
-      const out = await groqListen(buffer, mime, targetLang, sourceHint);
+      const out = await groqListen(buffer, mime, targetLang, sourceHint, ctx);
+      if (out.noSpeech) return { ok: false, reason: 'no-speech', detail: out.detail, engine: out.engine };
       return { ok: true, ...out, targetLang };
     } catch (e) {
       errors.push(`groq: ${e.message}`);
       if (e.status === 429) {
-        noteThrottled('groq', 20000);
+        const wait = noteThrottled('groq', 20000);
         return {
-          ok: false, reason: 'quota', retryAfterMs: 20000,
-          detail: 'Groq rate limit reached. Wait a moment, or raise the limit in the Groq console.',
+          ok: false, reason: 'quota', retryAfterMs: wait,
+          detail: 'Groq rate limit reached. Captions will resume shortly.',
           engine: speechEngine(),
         };
       }
@@ -349,7 +616,15 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
   if (process.env.OPENAI_API_KEY) {
     noteAttempt('openai');
     try {
-      const out = await whisperListen(buffer, mime, targetLang, sourceHint);
+      const out = await whisperListen(buffer, mime, targetLang, sourceHint, {
+        baseUrl: 'https://api.openai.com/v1',
+        key: process.env.OPENAI_API_KEY,
+        model: process.env.OPENAI_TRANSCRIBE_MODEL || 'whisper-1',
+        label: 'openai',
+        context: ctx,
+        language: sourceHint,
+      });
+      if (out.noSpeech) return { ok: false, reason: 'no-speech', detail: out.detail, engine: out.engine };
       return { ok: true, ...out, targetLang };
     } catch (e) {
       errors.push(`openai: ${e.message}`);
@@ -364,13 +639,18 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
     const chain = [transcribeModel, ...TRANSCRIBE_MODELS].filter(Boolean);
     for (const model of [...new Set(chain)]) {
       try {
-        const source = await geminiTranscribe(buffer, mime, model, key);
+        const source = stripNonSpeech(await geminiTranscribe(buffer, mime, model, key));
         transcribeModel = model;
-        const srcLang = detectLanguage(source) || sourceHint || 'en';
-        const tr = await translateText(source, srcLang, targetLang);
+        if (!source || looksHallucinated(source)) {
+          return { ok: false, reason: 'no-speech', detail: 'Nothing intelligible in the clip.', engine: `gemini:${model}` };
+        }
+        const local = detectLanguage(source);
+        const srcLang = local !== 'und' ? local : (sourceHint || 'en');
+        const tr = await translateLive(source, srcLang, targetLang, ctx);
         return {
           ok: true, source, srcLang, targetLang,
           translated: tr.text || source,
+          translatedByProvider: !!tr.translated,
           engine: `gemini:${model}+${tr.provider || 'none'}`,
         };
       } catch (e) {
@@ -378,9 +658,9 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
         /* A 429 on the transcription model means every model in the chain will
            fail the same way. Stop, and back off for the full free-tier window. */
         if (/429|quota|rate limit/i.test(String(e.message))) {
-          noteThrottled('gemini', 21000);
+          const wait = noteThrottled('gemini', 21000);
           return {
-            ok: false, reason: 'quota', retryAfterMs: 21000,
+            ok: false, reason: 'quota', retryAfterMs: wait,
             detail: 'The Gemini free tier allows three requests a minute. Captions will resume shortly.',
             engine: speechEngine(),
           };
@@ -390,12 +670,13 @@ export async function listenAndTranslate(buffer, { mime, targetLang = 'en', sour
     /* flash model that does both in one hop */
     try {
       const out = await geminiListen(buffer, mime, targetLang, sourceHint);
+      if (out.noSpeech) return { ok: false, reason: 'no-speech', detail: out.detail, engine: out.engine };
       return { ok: true, ...out, targetLang };
     } catch (e) {
       errors.push(`flash: ${e.message}`);
       if (/429|quota|rate limit/i.test(String(e.message))) {
-        noteThrottled('gemini', 21000);
-        return { ok: false, reason: 'quota', retryAfterMs: 21000, engine: speechEngine() };
+        const wait = noteThrottled('gemini', 21000);
+        return { ok: false, reason: 'quota', retryAfterMs: wait, engine: speechEngine() };
       }
     }
   }
@@ -415,10 +696,12 @@ export async function translateTranscript(text, from, to) {
   if (src === to) {
     return { ok: true, source: clean, translated: clean, srcLang: src, targetLang: to, engine: 'same-language', translatedByProvider: false };
   }
-  const out = await translateText(clean, guess, to);
+  const out = await translateLive(clean, src, to, []);
   return {
     ok: true, source: clean, translated: out.text || clean,
     srcLang: out.detectedLang || src, targetLang: to,
     engine: out.provider || 'none', translatedByProvider: !!out.translated,
   };
 }
+
+export { TRANSLATE_TIMEOUT };

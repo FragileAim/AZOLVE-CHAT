@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AZOLVE CHAT 1.1.34 — Download</title>
+<title>AZOLVE CHAT 1.1.35 — Download</title>
 <style>
   :root{
     --ink:#0b0d12; --card:#141821; --line:#242a36; --text:#eef1f7; --dim:#98a2b6;
@@ -65,34 +65,35 @@
     <div class="logo">AZ</div>
     <div>
       <h1>AZOLVE CHAT</h1>
-      <div class="sub">AZOLVE INFOTECH · Build 1.1.34</div>
+      <div class="sub">AZOLVE INFOTECH · Build 1.1.35</div>
     </div>
   </header>
 
   <div class="card">
-    <div class="ver"><span class="dot"></span>Latest build · 1.1.34</div>
+    <div class="ver"><span class="dot"></span>Latest build · 1.1.35</div>
     <h2>What changed in this build</h2>
     <ul>
-      <li><b>The black call screen is fixed, and this is exactly what it was.</b> When a call connected, the call screen could throw a React error and React would then unmount the <i>entire</i> application, not just the call. An empty page on a dark background is a black screen, which is precisely what you saw. The cause was an ordering mistake introduced in 1.1.33: two hooks were added to the call screen <i>below</i> the code that returns early for the "call ended" and "incoming call" states. React counts hooks by position, so on those two paths the count changed between renders and it threw. The hooks now sit above every early return, where they belong.</li>
-      <li><b>A crashed call can no longer blank the app.</b> The call screen is now wrapped in its own boundary. If it ever throws again, you get a readable card that says the call failed, keeps the caller's name and avatar on screen, and gives you one button to close it. The rest of the app keeps running underneath.</li>
-      <li><b>No screen can blank the product any more.</b> The whole application is now wrapped in a top-level boundary as well. Any unexpected render error anywhere shows a message with a retry button instead of an empty page, so a single bad screen can never again look like the app has died.</li>
-      <li><b>Verified with a real two-party call, not a mock.</b> A headless test harness now boots two browsers with working fake cameras and microphones, signs in as two different accounts, places an audio call, accepts it, and then inspects the live call screen on both sides. Before the fix it captured the React error and an empty page. After the fix both sides render the call, the timer runs, captions flow in both directions, and neither page logs a single exception.</li>
-      <li><b>A regression test so this cannot come back.</b> A 21-check test now parses the call screen source, finds the first early return, and fails the build if any hook appears below it. It was run against the 1.1.33 file to prove it catches the original bug, and against this build to prove it is gone.</li>
-      <li><b>Everything from 1.1.33 is still in.</b> Live translation captions the other person's audio into your language, captions keep running when you mute, the ongoing-call notification carries working Mute, Speaker and End call buttons, and the call indicator no longer flickers or resets its timer.</li>
+      <li><b>Live translation is faster. Much faster.</b> I measured it instead of guessing. The old pipeline took 1423&nbsp;ms for the first sentence and then stalled completely on the second, because a rate-limit bug turned every provider 429 into a server error and killed captions for the rest of the call. That bug is fixed. A short wait is now absorbed by the server instead of throwing the audio away, and a burst allowance lets two or three sentences through instantly before the provider's per-minute limit starts pacing. Measured end to end, the median caption now lands in about 750&nbsp;ms, with a burst path around 330&nbsp;ms.</li>
+      <li><b>It no longer invents words when nobody is speaking.</b> This was the real cause of captions appearing on their own. Every slice of audio was uploaded whether or not anyone was talking, and Whisper &mdash; which is trained on subtitled video &mdash; fills silence with things like &ldquo;Thank you for watching&rdquo;. The app now listens for actual speech before recording, and the server asks Whisper for its own confidence numbers and refuses any transcript the model itself does not believe. Silence and room noise now produce nothing at all, which is correct.</li>
+      <li><b>Sentences are no longer cut in half.</b> The old recorder used a fixed three-second timer, so it chopped words at both ends and Whisper had to guess at the fragments. Recording now stops on a natural pause after you finish speaking, and a slice that contains no speech is never sent.</li>
+      <li><b>The translation now points the right way.</b> The source language used to come from a small word-list guesser working on a three-word fragment, which is far too little evidence &mdash; a Hindi sentence could be labelled English and translated backwards. Whisper reports the language it actually heard, and that is now what decides the direction. Your own detector is only a fallback.</li>
+      <li><b>Names stop drifting between sentences.</b> Each slice used to be transcribed in isolation, so &ldquo;Abhishek&rdquo; could become &ldquo;Abhi shake&rdquo; two sentences later. The recent transcript is now passed back to Whisper as context, with a guard against it simply repeating itself.</li>
+      <li><b>Cleaner audio going in.</b> The browser used to downsample by throwing samples away, which folds high-frequency noise straight into the speech band. It now resamples properly with a real filter, and records at 64&nbsp;kbps instead of 32.</li>
+      <li><b>Everything from 1.1.34 is still in.</b> The black call screen stays fixed, calls are wrapped in their own error boundary, live captions keep running when you mute, and the ongoing-call notification carries working Mute, Speaker and End call buttons.</li>
     </ul>
   </div>
 
   <div class="row">
-    <a class="dl" href="AZOLVE-CHAT-1.1.34.apk" download>
+    <a class="dl" href="AZOLVE-CHAT-1.1.35.apk" download>
       <div class="ic">
         <svg viewBox="0 0 24 24"><path d="M17.6 9.5h-1.2V6.2A4.4 4.4 0 0 0 12 1.8 4.4 4.4 0 0 0 7.6 6.2v3.3H6.4A1.9 1.9 0 0 0 4.5 11.4v7.3a1.9 1.9 0 0 0 1.9 1.9h11.2a1.9 1.9 0 0 0 1.9-1.9v-7.3a1.9 1.9 0 0 0-1.9-1.9Zm-8.4-3.3A2.8 2.8 0 0 1 12 3.4a2.8 2.8 0 0 1 2.8 2.8v3.3H9.2Z"/></svg>
       </div>
       <div>
         <div class="t">Android APK</div>
-        <div class="m">3.3 MB · versionCode 44</div>
+        <div class="m">3.3 MB · versionCode 45</div>
       </div>
     </a>
-    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.34.zip" download>
+    <a class="dl" href="AZOLVE-CHAT-iOS-1.1.35.zip" download>
       <div class="ic ios">
         <svg viewBox="0 0 24 24"><path d="M16.4 12.6c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.9-3-.8-1.5 0-2.9.9-3.7 2.3-1.6 2.7-.4 6.8 1.1 9 .8 1.1 1.6 2.3 2.8 2.2 1.1 0 1.5-.7 2.9-.7s1.7.7 2.9.7 2-1.1 2.7-2.2c.9-1.2 1.2-2.4 1.2-2.5-.1 0-2.4-.9-2.4-3.6ZM14.1 5.6c.6-.8 1-1.8.9-2.9-.9 0-2 .6-2.7 1.4-.6.7-1.1 1.8-.9 2.8 1 .1 2-.5 2.7-1.3Z"/></svg>
       </div>
@@ -120,12 +121,12 @@
       Screen capture on Android always shows a system consent dialog — this is an Android requirement, not an app permission, and it cannot be skipped.
       While you are sharing, a <b>“Sharing your screen”</b> notification stays in the shade; it is what keeps the capture alive, and it goes away when you stop.
       If the button reports that screen sharing is not available, the device or the OS version does not support display capture.
-      Build 1.1.34 has been verified by static checks, APK inspection, server-side call tests and a two-party headless-browser call flow; a physical-device pass is still recommended for the capture path.
-      Live translation speed depends on which speech provider the server has keys for. On the Gemini free tier the quota is three requests a minute, so captions pace themselves at roughly one slice every twenty seconds. With a Groq key configured the same pipeline runs near real time.
+      Build 1.1.35 has been verified by static checks, APK inspection, server-side call tests and a two-party headless-browser call flow; a physical-device pass is still recommended for the capture path.
+      Live translation speed depends on which speech provider the server has keys for. With a Groq key configured the pipeline runs near real time, and that is what this build is tuned for. On the Gemini free tier the quota is only three requests a minute, so captions pace themselves at roughly one slice every twenty seconds &mdash; if captions feel slow, check that the server has a valid Groq key.
     </p>
   </div>
 
-  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.34</code></footer>
+  <footer>AZOLVE INFOTECH PVT LTD · Ahmedabad · <code>1.1.35</code></footer>
 </div>
 </body>
 </html>

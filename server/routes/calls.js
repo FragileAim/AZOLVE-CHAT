@@ -28,10 +28,29 @@ r.post('/live/listen', requireAuth, upload.single('audio'), async (req, res) => 
   if (!req.file?.buffer?.length) return err(res, 400, 'No audio received');
   const targetLang = String(req.body?.targetLang || req.user.language || 'en').slice(0, 8);
   const sourceHint = String(req.body?.sourceLang || '').slice(0, 8) || undefined;
+  /* The client sends the last couple of lines it already showed. They go to
+     Whisper as a continuity prompt (so names stop drifting between slices) and
+     to the translator as context (so pronouns stay consistent). Bounded here as
+     well as on the client: this is user-supplied input. */
+  let context = [];
+  try {
+    const raw = req.body?.context;
+    if (raw) {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (Array.isArray(parsed)) {
+        context = parsed
+          .map(s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 240))
+          .filter(Boolean)
+          .slice(-3);
+      }
+    }
+  } catch { context = []; }
+
   const out = await listenAndTranslate(req.file.buffer, {
     mime: req.file.mimetype || 'audio/wav',
     targetLang,
     sourceHint,
+    context,
   });
   /* A throttled slice is not a failure: 200 with `retryAfterMs` lets the client
      slow down instead of tearing the engine down and giving up on captions. */

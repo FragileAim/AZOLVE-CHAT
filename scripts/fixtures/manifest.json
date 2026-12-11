@@ -1,0 +1,54 @@
+[
+  {
+    "id": "en_meeting",
+    "voice": "en-us",
+    "text": "Hello, I am calling about the meeting tomorrow morning at ten o'clock.",
+    "keywords": [
+      "meeting",
+      "tomorrow",
+      "ten"
+    ],
+    "seconds": 4.3
+  },
+  {
+    "id": "en_numbers",
+    "voice": "en-us",
+    "text": "The invoice number is four seven two nine, and the total is twelve thousand rupees.",
+    "keywords": [
+      "invoice",
+      "total"
+    ],
+    "seconds": 5.45
+  },
+  {
+    "id": "en_names",
+    "voice": "en-us",
+    "text": "Please tell Abhishek that the Ahmedabad office will reopen on Monday.",
+    "keywords": [
+      "abhishek",
+      "ahmedabad",
+      "monday"
+    ],
+    "seconds": 4.27
+  },
+  {
+    "id": "hi_meeting",
+    "voice": "hi",
+    "text": "नमस्ते, मैं कल सुबह दस बजे की मीटिंग के बारे में बात कर रहा हूँ।",
+    "keywords": [
+      "मीटिंग",
+      "कल"
+    ],
+    "seconds": 5.2
+  },
+  {
+    "id": "silence",
+    "expect": "no-speech",
+    "seconds": 2.0
+  },
+  {
+    "id": "noise",
+    "expect": "no-speech",
+    "seconds": 2.0
+  }
+]
